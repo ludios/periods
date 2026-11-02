@@ -1,4 +1,3 @@
--- Model-output: Claude Fable 5
 -- 1000-row insert into the versioned table, rolled back so the table stays at
 -- its seeded size.  Per-row µs equals the reported txn latency in ms.
 BEGIN;

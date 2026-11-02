@@ -1,7 +1,3 @@
--- Model-output: Claude Fable 5
--- Model-output: Claude Opus 4.8
--- Model-output: Claude Opus 5
--- Model-output: Claude Fable 5.1
 /*
  * Regression tests for bugs found in the 2026-08 code review
  * (ai-code-reviews/claude.md).  Section markers below refer to that

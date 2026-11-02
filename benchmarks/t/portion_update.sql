@@ -1,4 +1,3 @@
--- Model-output: Claude Fable 5
 -- Portion update splitting a [0,1000) row into three at [400,600), rolled
 -- back so every transaction splits a pristine row again.
 \set id random(1, 5000)

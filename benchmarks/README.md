@@ -1,7 +1,5 @@
 # DML hot-path benchmark suite
 
-Model-output: Claude Fable 5
-
 An A/B benchmark comparing the per-row DML cost of two builds of the
 `periods` extension — typically `origin/master` (1.2) as side A and a work
 branch (7.0.0) as side B.  Only DML paths are measured (INSERT/UPDATE/DELETE

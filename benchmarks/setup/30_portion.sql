@@ -1,4 +1,3 @@
--- Model-output: Claude Fable 5
 -- Scenario 4 table: application-time period + FOR PORTION OF view.  A portion
 -- update of [400,600) on a [0,1000) row splits it into three rows: two slice
 -- INSERTs plus the central UPDATE, all through update_portion_of().

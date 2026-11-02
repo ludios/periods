@@ -1,4 +1,3 @@
--- Model-output: Claude Fable 5
 -- Shrink the unreferenced [300,400) parent segment; 1 child row per key.
 -- Keys must match setup: -v keys=200.
 \set k random(1, 200)

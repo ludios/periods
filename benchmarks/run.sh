@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Model-output: Claude Fable 5
 #
 # A/B benchmark driver for the periods extension's DML hot paths.
 #

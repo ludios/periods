@@ -1,4 +1,3 @@
--- Model-output: Claude Fable 5
 -- Common benchmark objects: the extension, the bench schema, and the plain
 -- control table.  The control table has no periods machinery at all;
 -- identical A/B numbers for it mean the harness itself is fair.

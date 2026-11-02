@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Model-output: Claude Fable 5
 """Summarize a results.csv produced by run.sh.
 
 Usage: summarize.py <results.csv>

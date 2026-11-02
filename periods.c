@@ -1,5 +1,3 @@
-// Model-output: Claude Fable 5
-// Model-output: Claude Opus 5
 #include "postgres.h"
 #include "fmgr.h"
 

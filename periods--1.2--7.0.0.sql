@@ -1,7 +1,3 @@
--- Model-output: Claude Fable 5
--- Model-output: Claude Opus 4.8
--- Model-output: Claude Opus 5
--- Model-output: Claude Fable 5.1
 /* periods--1.2--7.0.0.sql: bug fixes on top of the 1.2 schema (no catalog changes) */
 
 /*

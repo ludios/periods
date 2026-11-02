@@ -1,7 +1,5 @@
 # master vs prime, PostgreSQL 18.6, 2026-08-30
 
-Model-output: Claude Fable 5
-
 - A = `origin/master` b7bc4ea (periods 1.2), B = `prime` b88a2a5 (periods 7.0.0).
 - PostgreSQL 18.6, release build (no cassert), one copied install + cluster
   per side; fsync/synchronous_commit/full_page_writes/autovacuum/jit off,

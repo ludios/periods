@@ -1,4 +1,3 @@
--- Model-output: Claude Fable 5
 -- Scenario 2/3 tables: SYSTEM_TIME period + system versioning.
 --
 -- bench.versioned carries the two per-row C triggers

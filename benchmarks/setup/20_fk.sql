@@ -1,4 +1,3 @@
--- Model-output: Claude Fable 5
 -- Scenario 1 tables: a temporal parent with a unique key and a child with a
 -- temporal foreign key onto it.
 --
