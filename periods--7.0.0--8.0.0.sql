@@ -31,7 +31,7 @@ BEGIN
     IF used IS NOT NULL THEN
         RAISE EXCEPTION 'periods 8.0.0 has only SYSTEM_TIME periods, but this database uses application time'
             USING DETAIL = 'In use: ' || used || '.',
-                  HINT = 'Replace them with temporal keys of PostgreSQL 18 (WITHOUT OVERLAPS and PERIOD), drop them with the functions of periods 7.0.0, and then upgrade.';
+                  HINT = 'If the database has a version older than 7.0.0, first run ALTER EXTENSION periods UPDATE TO ''7.0.0''. Drop the listed objects with periods.drop_period(..., ''CASCADE''), and then upgrade. PostgreSQL 18 has its own temporal keys (WITHOUT OVERLAPS and PERIOD), but nothing like the FOR PORTION OF views.';
     END IF;
 END;
 $do$;
