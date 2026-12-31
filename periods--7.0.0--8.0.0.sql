@@ -43,6 +43,38 @@ $do$;
  * event triggers, whose 7.0.0 functions read the tables that are dropped there.
  */
 
+CREATE OR REPLACE FUNCTION periods._require_table_owner(caller oid, table_name regclass)
+ RETURNS void
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO pg_catalog, pg_temp
+AS
+$function$
+#variable_conflict use_variable
+BEGIN
+    IF EXISTS (
+        SELECT
+        FROM pg_catalog.pg_class AS c
+        WHERE c.oid = table_name
+          AND pg_catalog.pg_has_role(caller, c.relowner, 'USAGE') IS NOT TRUE)
+    THEN
+        RAISE EXCEPTION 'must be owner of table %', table_name
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION periods._serialize(caller oid, table_name regclass)
+ RETURNS void
+ LANGUAGE sql
+ SET search_path TO pg_catalog, pg_temp
+AS
+$function$
+/* XXX: Is this the best way to do locking? */
+SELECT pg_catalog.pg_advisory_xact_lock('periods.periods'::regclass::oid::integer, table_name::oid::integer);
+SELECT periods._require_table_owner(caller, table_name);
+$function$;
+
 CREATE OR REPLACE FUNCTION periods.add_system_time_period(
     table_class regclass,
     start_column_name name DEFAULT 'system_time_start',
@@ -53,6 +85,21 @@ CREATE OR REPLACE FUNCTION periods.add_system_time_period(
     write_history_trigger name DEFAULT NULL,
     truncate_trigger name DEFAULT NULL,
     excluded_column_names name[] DEFAULT '{}')
+ RETURNS boolean
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE OR REPLACE FUNCTION periods._add_system_time_period(
+    caller oid,
+    table_class regclass,
+    start_column_name name,
+    end_column_name name,
+    bounds_check_constraint name,
+    infinity_check_constraint name,
+    generated_always_trigger name,
+    write_history_trigger name,
+    truncate_trigger name,
+    excluded_column_names name[])
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -89,7 +136,7 @@ BEGIN
     END IF;
 
     /* Always serialize operations on our catalogs */
-    PERFORM periods._serialize(table_class);
+    PERFORM periods._serialize(caller, table_class);
 
     /*
      * REFERENCES:
@@ -121,7 +168,7 @@ BEGIN
             RAISE EXCEPTION 'partitioned tables are not supported yet';
         END IF;
 
-        RAISE EXCEPTION 'relation % is not a table', $1;
+        RAISE EXCEPTION 'relation % is not a table', table_class;
     END IF;
 
     IF persistence <> 'p' THEN
@@ -379,7 +426,430 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION periods.set_system_time_period_excluded_columns(
+    table_name regclass,
+    excluded_column_names name[])
+ RETURNS void
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE OR REPLACE FUNCTION periods._set_system_time_period_excluded_columns(
+    caller oid,
+    table_name regclass,
+    excluded_column_names name[])
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO pg_catalog, pg_temp
+AS
+$function$
+#variable_conflict use_variable
+DECLARE
+    excluded_column_name name;
+    start_column_name name;
+    end_column_name name;
+BEGIN
+    /* Always serialize operations on our catalogs */
+    PERFORM periods._serialize(caller, table_name);
+
+    /* Make sure all the excluded columns exist */
+    FOR excluded_column_name IN
+        SELECT u.name
+        FROM unnest(excluded_column_names) AS u (name)
+        WHERE NOT EXISTS (
+            SELECT FROM pg_catalog.pg_attribute AS a
+            WHERE (a.attrelid, a.attname) = (table_name, u.name))
+    LOOP
+        RAISE EXCEPTION 'column "%" does not exist', excluded_column_name;
+    END LOOP;
+
+    /* Don't allow system columns to be excluded either */
+    FOR excluded_column_name IN
+        SELECT u.name
+        FROM unnest(excluded_column_names) AS u (name)
+        JOIN pg_catalog.pg_attribute AS a ON (a.attrelid, a.attname) = (table_name, u.name)
+        WHERE a.attnum < 0
+    LOOP
+        RAISE EXCEPTION 'cannot exclude system column "%"', excluded_column_name;
+    END LOOP;
+
+    /* The period's own columns are what this machinery maintains; excluding
+     * them would let updates forge the bounds with no history written.  When
+     * the table has no SYSTEM_TIME period at all, fall through and keep the
+     * historical silent no-op of the UPDATE below. */
+    SELECT p.start_column_name, p.end_column_name
+    INTO start_column_name, end_column_name
+    FROM periods.periods AS p
+    WHERE (p.table_name, p.period_name) = (table_name, 'system_time');
+
+    IF FOUND THEN
+        FOR excluded_column_name IN
+            SELECT u.name
+            FROM unnest(excluded_column_names) AS u (name)
+            WHERE u.name IN (start_column_name, end_column_name)
+        LOOP
+            RAISE EXCEPTION 'cannot exclude period column "%"', excluded_column_name;
+        END LOOP;
+    END IF;
+
+    /* Do it. */
+    UPDATE periods.system_time_periods AS stp SET
+        excluded_column_names = excluded_column_names
+    WHERE stp.table_name = table_name;
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION periods.add_system_versioning(
+    table_class regclass,
+    history_table_name name DEFAULT NULL,
+    view_name name DEFAULT NULL,
+    function_as_of_name name DEFAULT NULL,
+    function_between_name name DEFAULT NULL,
+    function_between_symmetric_name name DEFAULT NULL,
+    function_from_to_name name DEFAULT NULL)
+ RETURNS void
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE OR REPLACE FUNCTION periods._add_system_versioning(
+    caller oid,
+    table_class regclass,
+    history_table_name name,
+    view_name name,
+    function_as_of_name name,
+    function_between_name name,
+    function_between_symmetric_name name,
+    function_from_to_name name)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO pg_catalog, pg_temp
+AS
+$function$
+#variable_conflict use_variable
+DECLARE
+    schema_name name;
+    table_name name;
+    table_owner regrole;
+    persistence "char";
+    kind "char";
+    period_row periods.periods;
+    history_table_id oid;
+    history_kind "char";
+    sql text;
+    grantees text;
+BEGIN
+    IF table_class IS NULL THEN
+        RAISE EXCEPTION 'no table name specified';
+    END IF;
+
+    /* Authorize and serialize this periods DDL operation */
+    PERFORM periods._serialize(caller, table_class);
+
+    /*
+     * REFERENCES:
+     *     SQL:2016 4.15.2.2
+     *     SQL:2016 11.3 SR 2.3
+     *     SQL:2016 11.3 GR 1.c
+     *     SQL:2016 11.29
+     */
+
+    /* Already registered? SQL:2016 11.29 SR 5 */
+    IF EXISTS (SELECT FROM periods.system_versioning AS r WHERE r.table_name = table_class) THEN
+        RAISE EXCEPTION 'table already has SYSTEM VERSIONING';
+    END IF;
+
+    /* Must be a regular persistent base table. SQL:2016 11.29 SR 2 */
+
+    SELECT n.nspname, c.relname, c.relowner, c.relpersistence, c.relkind
+    INTO schema_name, table_name, table_owner, persistence, kind
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE c.oid = table_class;
+
+    IF kind <> 'r' THEN
+        /*
+         * The main reason partitioned tables aren't supported yet is simply
+         * because I haven't put any thought into it.
+         * Maybe it's trivial, maybe not.
+         */
+        IF kind = 'p' THEN
+            RAISE EXCEPTION 'partitioned tables are not supported yet';
+        END IF;
+
+        RAISE EXCEPTION 'relation % is not a table', table_class;
+    END IF;
+
+    IF persistence <> 'p' THEN
+        /*
+         * We could probably accept unlogged tables if the history table is
+         * also unlogged, but what's the point?
+         */
+        RAISE EXCEPTION 'table "%" must be persistent', table_class;
+    END IF;
+
+    /* We need a SYSTEM_TIME period. SQL:2016 11.29 SR 4 */
+    SELECT p.*
+    INTO period_row
+    FROM periods.periods AS p
+    WHERE (p.table_name, p.period_name) = (table_class, 'system_time');
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no period for SYSTEM_TIME found for table %', table_class;
+    END IF;
+
+    /* Get all of our "fake" infrastructure ready */
+    history_table_name := coalesce(history_table_name, periods._choose_name(ARRAY[table_name], 'history'));
+    view_name := coalesce(view_name, periods._choose_name(ARRAY[table_name], 'with_history'));
+    function_as_of_name := coalesce(function_as_of_name, periods._choose_name(ARRAY[table_name], '_as_of'));
+    function_between_name := coalesce(function_between_name, periods._choose_name(ARRAY[table_name], '_between'));
+    function_between_symmetric_name := coalesce(function_between_symmetric_name, periods._choose_name(ARRAY[table_name], '_between_symmetric'));
+    function_from_to_name := coalesce(function_from_to_name, periods._choose_name(ARRAY[table_name], '_from_to'));
+
+    /*
+     * Create the history table.  If it already exists we check that all the
+     * columns match but otherwise we trust the user.  Perhaps the history
+     * table was disconnected in order to change the schema (a case which is
+     * not defined by the SQL standard).  Only regular tables can serve as
+     * history tables for now; the rest of the machinery (privilege and
+     * ownership maintenance, in particular) only handles those.
+     *
+     * There shouldn't be any concurrency issues here because our main catalog
+     * is locked.
+     */
+    SELECT c.oid, c.relkind
+    INTO history_table_id, history_kind
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE (n.nspname, c.relname) = (schema_name, history_table_name);
+
+    IF FOUND THEN
+        /*
+         * We are about to reassign this table to the base table's owner, so the
+         * caller has to own it already.  Otherwise owning any table lets you
+         * take over any other table whose columns happen to line up.
+         */
+        PERFORM periods._require_table_owner(caller, history_table_id::regclass);
+
+        IF history_kind <> 'r' THEN
+            RAISE EXCEPTION 'history relation "%" must be a regular table', history_table_id::regclass;
+        END IF;
+
+        /* Don't allow any periods on the history table (this might be relaxed later) */
+        IF EXISTS (SELECT FROM periods.periods AS p WHERE p.table_name = history_table_id) THEN
+            RAISE EXCEPTION 'history tables for SYSTEM VERSIONING cannot have periods';
+        END IF;
+
+        /*
+         * The query to the attributes is harder than one would think because
+         * we need to account for dropped columns.  Basically what we're
+         * looking for is that all columns have the same name, type, and
+         * collation.
+         */
+        IF EXISTS (
+            WITH
+            L (attname, atttypid, atttypmod, attcollation) AS (
+                SELECT a.attname, a.atttypid, a.atttypmod, a.attcollation
+                FROM pg_catalog.pg_attribute AS a
+                WHERE a.attrelid = table_class
+                  AND NOT a.attisdropped
+            ),
+            R (attname, atttypid, atttypmod, attcollation) AS (
+                SELECT a.attname, a.atttypid, a.atttypmod, a.attcollation
+                FROM pg_catalog.pg_attribute AS a
+                WHERE a.attrelid = history_table_id
+                  AND NOT a.attisdropped
+            )
+            SELECT FROM L NATURAL FULL JOIN R
+            WHERE L.attname IS NULL OR R.attname IS NULL)
+        THEN
+            RAISE EXCEPTION 'base table "%" and history table "%" are not compatible',
+                table_class, history_table_id::regclass;
+        END IF;
+
+        /* Make sure the owner is correct */
+        EXECUTE format('ALTER TABLE %s OWNER TO %s', history_table_id::regclass, table_owner);
+
+        /*
+         * Remove all privileges other than SELECT from everyone on the history
+         * table.  We do this without error because some privileges may have
+         * been added in order to do maintenance while we were disconnected.
+         *
+         * We start by doing the table owner because that will make sure we
+         * don't have NULL in pg_class.relacl.
+         */
+        --EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE %s FROM %I',
+            --history_table_id::regclass, table_owner);
+    ELSE
+        EXECUTE format('CREATE TABLE %1$I.%2$I (LIKE %1$I.%3$I)', schema_name, history_table_name, table_name);
+        history_table_id := format('%I.%I', schema_name, history_table_name)::regclass;
+
+        EXECUTE format('ALTER TABLE %1$I.%2$I OWNER TO %3$s', schema_name, history_table_name, table_owner);
+
+        RAISE NOTICE 'history table "%" created for "%", be sure to index it properly',
+            history_table_id::regclass, table_class;
+    END IF;
+
+    /* Create the "with history" view.  This one we do want to error out on if it exists. */
+    EXECUTE format(
+        /*
+         * The query we really want here is
+         *
+         *     CREATE VIEW view_name AS
+         *         TABLE table_name
+         *         UNION ALL CORRESPONDING
+         *         TABLE history_table_name
+         *
+         * but PostgreSQL doesn't support that syntax (yet), so we have to do
+         * it manually.
+         */
+        'CREATE VIEW %1$I.%2$I AS SELECT %5$s FROM %1$I.%3$I UNION ALL SELECT %5$s FROM %1$I.%4$I',
+        schema_name, view_name, table_name, history_table_name,
+        (SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum)
+         FROM pg_catalog.pg_attribute AS a
+         WHERE a.attrelid = table_class
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+        ));
+    EXECUTE format('ALTER VIEW %1$I.%2$I OWNER TO %3$s', schema_name, view_name, table_owner);
+
+    /*
+     * Create functions to simulate the system versioned grammar.  These must
+     * be inlinable for any kind of performance.
+     */
+    EXECUTE format(
+        $$
+        CREATE FUNCTION %1$I.%2$I(timestamp with time zone)
+         RETURNS SETOF %1$I.%3$I
+         LANGUAGE sql
+         STABLE
+        AS %4$L
+        $$, schema_name, function_as_of_name, view_name,
+        format('SELECT * FROM %1$I.%2$I WHERE %3$I <= $1 AND %4$I > $1',
+               schema_name, view_name, period_row.start_column_name, period_row.end_column_name));
+    EXECUTE format('ALTER FUNCTION %1$I.%2$I(timestamp with time zone) OWNER TO %3$s',
+        schema_name, function_as_of_name, table_owner);
+
+    EXECUTE format(
+        $$
+        CREATE FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone)
+         RETURNS SETOF %1$I.%3$I
+         LANGUAGE sql
+         STABLE
+        AS %4$L
+        $$, schema_name, function_between_name, view_name,
+        format('SELECT * FROM %1$I.%2$I WHERE $1 <= $2 AND %4$I > $1 AND %3$I <= $2',
+               schema_name, view_name, period_row.start_column_name, period_row.end_column_name));
+    EXECUTE format('ALTER FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone) OWNER TO %3$s',
+        schema_name, function_between_name, table_owner);
+
+    EXECUTE format(
+        $$
+        CREATE FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone)
+         RETURNS SETOF %1$I.%3$I
+         LANGUAGE sql
+         STABLE
+        AS %4$L
+        $$, schema_name, function_between_symmetric_name, view_name,
+        format('SELECT * FROM %1$I.%2$I WHERE %4$I > least($1, $2) AND %3$I <= greatest($1, $2)',
+               schema_name, view_name, period_row.start_column_name, period_row.end_column_name));
+    EXECUTE format('ALTER FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone) OWNER TO %3$s',
+        schema_name, function_between_symmetric_name, table_owner);
+
+    EXECUTE format(
+        $$
+        CREATE FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone)
+         RETURNS SETOF %1$I.%3$I
+         LANGUAGE sql
+         STABLE
+        AS %4$L
+        $$, schema_name, function_from_to_name, view_name,
+        format('SELECT * FROM %1$I.%2$I WHERE $1 < $2 AND %4$I > $1 AND %3$I < $2',
+               schema_name, view_name, period_row.start_column_name, period_row.end_column_name));
+    EXECUTE format('ALTER FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone) OWNER TO %3$s',
+        schema_name, function_from_to_name, table_owner);
+
+    /* Set privileges on history objects */
+    FOR sql IN
+        SELECT format('REVOKE ALL ON %s %s FROM %s',
+                      CASE object_type
+                          WHEN 'r' THEN 'TABLE'
+                          WHEN 'v' THEN 'TABLE'
+                          WHEN 'f' THEN 'FUNCTION'
+                      ELSE 'ERROR'
+                      END,
+                      string_agg(DISTINCT object_name, ', '),
+                      string_agg(DISTINCT quote_ident(COALESCE(a.rolname, 'public')), ', '))
+        FROM (
+            SELECT c.relkind AS object_type,
+                   c.oid::regclass::text AS object_name,
+                   acl.grantee AS grantee
+            FROM pg_catalog.pg_class AS c
+            JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+            CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
+            WHERE n.nspname = schema_name
+              AND c.relname IN (history_table_name, view_name)
+
+            UNION ALL
+
+            SELECT 'f',
+                   p.oid::regprocedure::text,
+                   acl.grantee
+            FROM pg_catalog.pg_proc AS p
+            CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) AS acl
+            WHERE p.oid = ANY (ARRAY[
+                    format('%I.%I(timestamp with time zone)', schema_name, function_as_of_name)::regprocedure,
+                    format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_name)::regprocedure,
+                    format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_symmetric_name)::regprocedure,
+                    format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_from_to_name)::regprocedure
+                ])
+        ) AS objects
+        LEFT JOIN pg_catalog.pg_authid AS a ON a.oid = objects.grantee
+        GROUP BY objects.object_type
+    LOOP
+        EXECUTE sql;
+    END LOOP;
+
+    FOR grantees IN
+        SELECT string_agg(quote_ident(COALESCE(a.rolname, 'public')), ', ')
+        FROM pg_catalog.pg_class AS c
+        CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
+        LEFT JOIN pg_catalog.pg_authid AS a ON a.oid = acl.grantee
+        WHERE c.oid = table_class
+          AND acl.privilege_type = 'SELECT'
+    LOOP
+        EXECUTE format('GRANT SELECT ON TABLE %1$I.%2$I, %1$I.%3$I TO %4$s',
+                       schema_name, history_table_name, view_name, grantees);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION %s, %s, %s, %s TO %s',
+                       format('%I.%I(timestamp with time zone)', schema_name, function_as_of_name)::regprocedure,
+                       format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_name)::regprocedure,
+                       format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_symmetric_name)::regprocedure,
+                       format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_from_to_name)::regprocedure,
+                       grantees);
+    END LOOP;
+
+    /* Register it */
+    INSERT INTO periods.system_versioning (table_name, period_name, history_table_name, view_name,
+                                           func_as_of, func_between, func_between_symmetric, func_from_to)
+    VALUES (
+        table_class,
+        'system_time',
+        format('%I.%I', schema_name, history_table_name),
+        format('%I.%I', schema_name, view_name),
+        format('%I.%I(timestamp with time zone)', schema_name, function_as_of_name),
+        format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_name),
+        format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_symmetric_name),
+        format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_from_to_name)
+    );
+END;
+$function$;
+
 CREATE OR REPLACE FUNCTION periods.drop_system_versioning(table_name regclass, drop_behavior periods.drop_behavior DEFAULT 'RESTRICT', purge boolean DEFAULT false)
+ RETURNS boolean
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE OR REPLACE FUNCTION periods._drop_system_versioning(caller oid, table_name regclass, drop_behavior periods.drop_behavior, purge boolean DEFAULT false)
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -395,7 +865,7 @@ BEGIN
     END IF;
 
     /* Always serialize operations on our catalogs */
-    PERFORM periods._serialize(table_name);
+    PERFORM periods._serialize(caller, table_name);
 
     /*
      * REFERENCES:
@@ -445,7 +915,7 @@ BEGIN
      * all.
      */
     IF NOT is_dropped AND purge THEN
-        PERFORM periods.drop_system_time_period(table_name, drop_behavior, purge);
+        PERFORM periods._drop_system_time_period(caller, table_name, drop_behavior, purge);
         EXECUTE format('DROP TABLE %s %s', system_versioning_row.history_table_name, drop_behavior);
     END IF;
 
@@ -454,6 +924,11 @@ END;
 $function$;
 
 CREATE OR REPLACE FUNCTION periods.drop_system_time_period(table_name regclass, drop_behavior periods.drop_behavior DEFAULT 'RESTRICT', purge boolean DEFAULT false)
+ RETURNS boolean
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE OR REPLACE FUNCTION periods._drop_system_time_period(caller oid, table_name regclass, drop_behavior periods.drop_behavior, purge boolean DEFAULT false)
  RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -473,7 +948,7 @@ BEGIN
     END IF;
 
     /* Authorize and serialize this periods DDL operation */
-    PERFORM periods._serialize(table_name);
+    PERFORM periods._serialize(caller, table_name);
 
     /*
      * Has the table been dropped already?  This could happen if the period is
@@ -523,7 +998,7 @@ BEGIN
             SELECT FROM periods.system_versioning AS sv
             WHERE (sv.table_name, sv.period_name) = (table_name, period_name))
         THEN
-            PERFORM periods.drop_system_versioning(table_name, drop_behavior, purge);
+            PERFORM periods._drop_system_versioning(caller, table_name, drop_behavior, purge);
         END IF;
     END IF;
 
@@ -575,7 +1050,8 @@ BEGIN
         WHERE dobj.object_type = 'table'
         ORDER BY dobj.ordinality
     LOOP
-        PERFORM periods.drop_system_time_period(table_name, 'CASCADE', true);
+        /* The table is gone, so it doesn't matter who the caller is */
+        PERFORM periods._drop_system_time_period(NULL, table_name, 'CASCADE', true);
     END LOOP;
 
     /*
@@ -1080,6 +1556,17 @@ $function$;
 ALTER TABLE periods.periods
     ADD CONSTRAINT periods_period_name_check CHECK (period_name = 'system_time');
 
+REVOKE EXECUTE ON FUNCTION
+    periods._add_system_time_period(oid, regclass, name, name, name, name, name, name, name, name[]),
+    periods._add_system_versioning(oid, regclass, name, name, name, name, name, name),
+    periods._choose_name(text[], text, text, integer),
+    periods._drop_system_time_period(oid, regclass, periods.drop_behavior, boolean),
+    periods._drop_system_versioning(oid, regclass, periods.drop_behavior, boolean),
+    periods._require_table_owner(oid, regclass),
+    periods._serialize(oid, regclass),
+    periods._set_system_time_period_excluded_columns(oid, regclass, name[])
+FROM PUBLIC;
+
 DROP FUNCTION
     periods.add_for_portion_view(regclass, name),
     periods.add_foreign_key(regclass, name[], name, name, periods.fk_match_types, periods.fk_actions, periods.fk_actions, name, name, name, name, name),
@@ -1099,8 +1586,11 @@ DROP FUNCTION
     periods.fk_update_check(),
     periods.immediately_precedes(anyelement, anyelement, anyelement, anyelement),
     periods.immediately_succeeds(anyelement, anyelement, anyelement, anyelement),
+    periods._outer_user(),
     periods.overlaps(anyelement, anyelement, anyelement, anyelement),
     periods.precedes(anyelement, anyelement, anyelement, anyelement),
+    periods._require_table_owner(regclass),
+    periods._serialize(regclass),
     periods.succeeds(anyelement, anyelement, anyelement, anyelement),
     periods.uk_delete_check(),
     periods.uk_update_check(),

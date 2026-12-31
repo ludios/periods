@@ -23,6 +23,7 @@ REGRESS = install \
 		  issues \
 		  beeswax \
 		  bugfixes \
+		  security \
 		  uninstall \
 		  upgrade
 

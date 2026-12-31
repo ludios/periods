@@ -6,6 +6,7 @@
 #include "access/table.h"
 #include "access/tupconvert.h"
 #include "access/xact.h"
+#include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/trigger.h"
 #include "datatype/timestamp.h"
@@ -23,6 +24,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
+#include "utils/syscache.h"
 #include "utils/timestamp.h"
 
 #if PG_VERSION_NUM < 180000
@@ -33,10 +35,12 @@ PG_MODULE_MAGIC;
 
 PGDLLEXPORT Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum write_history(PG_FUNCTION_ARGS);
+PGDLLEXPORT Datum call_internal_function(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum outer_user(PG_FUNCTION_ARGS);
 
 PG_FUNCTION_INFO_V1(generated_always_as_row_start_end);
 PG_FUNCTION_INFO_V1(write_history);
+PG_FUNCTION_INFO_V1(call_internal_function);
 PG_FUNCTION_INFO_V1(outer_user);
 
 /* Define some SQLSTATEs that might not exist */
@@ -813,13 +817,83 @@ Datum write_history(PG_FUNCTION_ARGS) {
 }
 
 /*
- * The role the session is acting as, ignoring any SECURITY DEFINER frames we
- * are inside of.  This is what our SECURITY DEFINER functions must authorize
- * against: current_user is by then the definer, and session_user cannot see a
- * SET ROLE.  PostgreSQL only moves CurrentUserId when it enters a definer
- * function, so OuterUserId still holds what current_user was outside of it.
+ * Find the internal function behind one of the extension's public functions: it
+ * is in the same schema, has the same name with "_" in front, and takes the OID
+ * of a role followed by the arguments of the public function.
  *
- * Returns the role's OID.
+ * public_oid: the public function.
+ * finfo:      gets the information for calling the internal function.
+ * mcxt:       where to keep that information.
+ */
+static void LookupInternalFunction(Oid public_oid, FmgrInfo *finfo, MemoryContext mcxt) {
+	HeapTuple    tuple;
+	Form_pg_proc form;
+	NameData     name;
+	Oid          argtypes[FUNC_MAX_ARGS];
+	int          nargs;
+	Oid          internal_oid;
+
+	tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(public_oid));
+	if (!HeapTupleIsValid(tuple)) {
+		elog(ERROR, "cache lookup failed for function %u", public_oid);
+	}
+	form = (Form_pg_proc) GETSTRUCT(tuple);
+
+	namestrcpy(&name, psprintf("_%s", NameStr(form->proname)));
+	nargs = form->pronargs + 1;
+	Assert(nargs <= FUNC_MAX_ARGS);
+	argtypes[0] = OIDOID;
+	memcpy(&argtypes[1], form->proargtypes.values, form->pronargs * sizeof(Oid));
+
+	internal_oid = GetSysCacheOid3(PROCNAMEARGSNSP, Anum_pg_proc_oid,
+	                               NameGetDatum(&name),
+	                               PointerGetDatum(buildoidvector(argtypes, nargs)),
+	                               ObjectIdGetDatum(form->pronamespace));
+	if (!OidIsValid(internal_oid)) {
+		elog(ERROR, "could not find the internal function \"%s\"", NameStr(name));
+	}
+
+	ReleaseSysCache(tuple);
+	fmgr_info_cxt(internal_oid, finfo, mcxt);
+}
+
+/*
+ * The body of every public function that changes our catalogs: call the internal
+ * function behind it with the OID of the current role, followed by the same
+ * arguments, and return its result.
+ *
+ * The internal function is SECURITY DEFINER.  Such a function can't find out
+ * which role called it, and has to know that in order to check whether the role
+ * owns the table.  This function runs as its caller, so it can tell.  The
+ * internal function trusts its first argument, so nobody else may call it.
+ * This doesn't need the privilege to do so, because fmgr doesn't check that.
+ */
+Datum call_internal_function(PG_FUNCTION_ARGS) {
+	LOCAL_FCINFO(internal, FUNC_MAX_ARGS);
+	FmgrInfo *finfo = (FmgrInfo *) fcinfo->flinfo->fn_extra;
+	Datum     result;
+
+	if (finfo == NULL) {
+		finfo = (FmgrInfo *) MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(FmgrInfo));
+		LookupInternalFunction(fcinfo->flinfo->fn_oid, finfo, fcinfo->flinfo->fn_mcxt);
+		fcinfo->flinfo->fn_extra = finfo;
+	}
+
+	InitFunctionCallInfoData(*internal, finfo, PG_NARGS() + 1, PG_GET_COLLATION(), NULL, NULL);
+	internal->args[0].value  = ObjectIdGetDatum(GetUserId());
+	internal->args[0].isnull = false;
+	memcpy(&internal->args[1], fcinfo->args, PG_NARGS() * sizeof(NullableDatum));
+
+	result = FunctionCallInvoke(internal);
+	fcinfo->isnull = internal->isnull;
+
+	return result;
+}
+
+/*
+ * The role that the session acts as.  Only the SQL functions of version 7.0.0
+ * use this.  Between the installation of this library and ALTER EXTENSION
+ * periods UPDATE, they are still in use.
  */
 Datum outer_user(PG_FUNCTION_ARGS) {
 	PG_RETURN_OID(GetOuterUserId());

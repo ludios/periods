@@ -36,6 +36,18 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - `add_system_time_period()` rejects a table that is the history table of
     another one, as `add_period()` did.
 
+  - Only the extension's owner may call the functions in the schema `periods`
+    whose name starts with `_`.
+
+### Security
+
+  - The functions that add, change or drop periods and SYSTEM VERSIONING check
+    the privileges of the role that calls them (`current_user`), as `ALTER TABLE`
+    does.  7.0.0 checked the role of the session.  So if a superuser analyzed a
+    table that had an index on a function, that function could remove the SYSTEM
+    VERSIONING of any table.  Conversely, a `SECURITY DEFINER` function that
+    belongs to the owner of a table may now call them for that table.
+
 ### Fixed
 
   - DDL no longer waits for transactions that have altered an unrelated table

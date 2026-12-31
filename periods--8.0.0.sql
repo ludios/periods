@@ -95,38 +95,33 @@ SELECT pg_catalog.pg_extension_config_dump('periods.system_versioning', '');
 COMMENT ON TABLE periods.system_versioning IS 'A registry of tables with SYSTEM VERSIONING';
 
 /*
- * Functions.  Those whose name starts with "_" are for the extension's own use.
+ * Functions.
  *
- * Everybody may call these functions, and SECURITY DEFINER functions run with
- * the privileges of the extension's owner, usually a superuser.  So each of
- * those must set a search_path of pg_catalog, pg_temp.  Otherwise, a caller
- * could make it use a function from another schema, or a temporary view, in
- * place of PostgreSQL's own.
+ * Those that change our catalogs come in pairs.  Everybody may call, for
+ * example, add_system_versioning().  It runs with the privileges of its caller,
+ * and does nothing but call _add_system_versioning(), with the caller's role as
+ * an additional first argument.  That one is SECURITY DEFINER, because only the
+ * extension's owner, usually a superuser, may write to our catalogs.  It has to
+ * check whether the caller may do this.
+ *
+ * Functions whose name starts with "_" are for the extension's own use.  Only
+ * the extension's owner may call them.
+ *
+ * Each SECURITY DEFINER function must set a search_path of pg_catalog, pg_temp.
+ * Otherwise, a caller could make it use a function from another schema, or a
+ * temporary view, in place of PostgreSQL's own.
  */
 
 /*
- * Return the oid of the role that the session acts as.
+ * Raise an error unless a role may act as the owner of a table.  This is the
+ * test that PostgreSQL applies to ALTER TABLE: membership in the owning role
+ * counts, but only if the role has its privileges without a SET ROLE.
  *
- * Within a SECURITY DEFINER function, current_user is the owner of the
- * function, and session_user doesn't reflect SET ROLE.  This is what
- * current_user was outside of all such functions.
- */
-CREATE FUNCTION periods._outer_user()
- RETURNS oid
- LANGUAGE c
- STABLE
-AS 'MODULE_PATHNAME', 'outer_user';
-
-/*
- * Raise an error unless the session may act as the owner of a table.  This is
- * the test that PostgreSQL applies to ALTER TABLE: membership in the owning
- * role counts, but only if the session has its privileges without a further
- * SET ROLE.
- *
+ * caller:     the role.  May be NULL only if the table was dropped.
  * table_name: the table.  If it is NULL or was dropped already, there is
  *             nothing left to protect, and this returns normally.
  */
-CREATE FUNCTION periods._require_table_owner(table_name regclass)
+CREATE FUNCTION periods._require_table_owner(caller oid, table_name regclass)
  RETURNS void
  LANGUAGE plpgsql
  STABLE
@@ -135,29 +130,29 @@ AS
 $function$
 #variable_conflict use_variable
 BEGIN
-    IF NOT EXISTS (
+    IF EXISTS (
         SELECT
         FROM pg_catalog.pg_class AS c
         WHERE c.oid = table_name
-          AND NOT pg_catalog.pg_has_role(periods._outer_user(), c.relowner, 'USAGE'))
+          AND pg_catalog.pg_has_role(caller, c.relowner, 'USAGE') IS NOT TRUE)
     THEN
-        RETURN;
+        RAISE EXCEPTION 'must be owner of table %', table_name
+            USING ERRCODE = 'insufficient_privilege';
     END IF;
-
-    RAISE EXCEPTION 'must be owner of table %', table_name
-        USING ERRCODE = 'insufficient_privilege';
 END;
 $function$;
 
 /*
  * Begin a periods DDL operation: wait for other periods DDL on the same table,
  * keep out any more of it until the end of the transaction, and check that the
- * session owns the table.  Every function that changes our catalogs must call
+ * caller owns the table.  Every function that changes our catalogs must call
  * this first.
  *
+ * caller:     the role that asks for the operation.  May be NULL only if the
+ *             table was dropped.
  * table_name: the table that the operation is about.
  */
-CREATE FUNCTION periods._serialize(table_name regclass)
+CREATE FUNCTION periods._serialize(caller oid, table_name regclass)
  RETURNS void
  LANGUAGE sql
  SET search_path TO pg_catalog, pg_temp
@@ -165,7 +160,7 @@ AS
 $function$
 /* XXX: Is this the best way to do locking? */
 SELECT pg_catalog.pg_advisory_xact_lock('periods.periods'::regclass::oid::integer, table_name::oid::integer);
-SELECT periods._require_table_owner(table_name);
+SELECT periods._require_table_owner(caller, table_name);
 $function$;
 
 /*
@@ -301,6 +296,21 @@ CREATE FUNCTION periods.add_system_time_period(
     truncate_trigger name DEFAULT NULL,
     excluded_column_names name[] DEFAULT '{}')
  RETURNS boolean
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE FUNCTION periods._add_system_time_period(
+    caller oid,
+    table_class regclass,
+    start_column_name name,
+    end_column_name name,
+    bounds_check_constraint name,
+    infinity_check_constraint name,
+    generated_always_trigger name,
+    write_history_trigger name,
+    truncate_trigger name,
+    excluded_column_names name[])
+ RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO pg_catalog, pg_temp
@@ -336,7 +346,7 @@ BEGIN
     END IF;
 
     /* Always serialize operations on our catalogs */
-    PERFORM periods._serialize(table_class);
+    PERFORM periods._serialize(caller, table_class);
 
     /*
      * REFERENCES:
@@ -368,7 +378,7 @@ BEGIN
             RAISE EXCEPTION 'partitioned tables are not supported yet';
         END IF;
 
-        RAISE EXCEPTION 'relation % is not a table', $1;
+        RAISE EXCEPTION 'relation % is not a table', table_class;
     END IF;
 
     IF persistence <> 'p' THEN
@@ -637,6 +647,14 @@ CREATE FUNCTION periods.set_system_time_period_excluded_columns(
     table_name regclass,
     excluded_column_names name[])
  RETURNS void
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE FUNCTION periods._set_system_time_period_excluded_columns(
+    caller oid,
+    table_name regclass,
+    excluded_column_names name[])
+ RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO pg_catalog, pg_temp
@@ -649,7 +667,7 @@ DECLARE
     end_column_name name;
 BEGIN
     /* Always serialize operations on our catalogs */
-    PERFORM periods._serialize(table_name);
+    PERFORM periods._serialize(caller, table_name);
 
     /* Make sure all the excluded columns exist */
     FOR excluded_column_name IN
@@ -708,7 +726,7 @@ $function$;
  * table_class:                     the table.
  * history_table_name:              the history table.  If it exists, it must
  *                                  have the same columns as the table, and the
- *                                  session must own it.
+ *                                  caller must own it.
  * view_name:                       a view of the current and historical rows.
  * function_as_of_name,
  * function_between_name,
@@ -725,6 +743,19 @@ CREATE FUNCTION periods.add_system_versioning(
     function_between_name name DEFAULT NULL,
     function_between_symmetric_name name DEFAULT NULL,
     function_from_to_name name DEFAULT NULL)
+ RETURNS void
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE FUNCTION periods._add_system_versioning(
+    caller oid,
+    table_class regclass,
+    history_table_name name,
+    view_name name,
+    function_as_of_name name,
+    function_between_name name,
+    function_between_symmetric_name name,
+    function_from_to_name name)
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -749,7 +780,7 @@ BEGIN
     END IF;
 
     /* Authorize and serialize this periods DDL operation */
-    PERFORM periods._serialize(table_class);
+    PERFORM periods._serialize(caller, table_class);
 
     /*
      * REFERENCES:
@@ -782,7 +813,7 @@ BEGIN
             RAISE EXCEPTION 'partitioned tables are not supported yet';
         END IF;
 
-        RAISE EXCEPTION 'relation % is not a table', $1;
+        RAISE EXCEPTION 'relation % is not a table', table_class;
     END IF;
 
     IF persistence <> 'p' THEN
@@ -834,7 +865,7 @@ BEGIN
          * caller has to own it already.  Otherwise owning any table lets you
          * take over any other table whose columns happen to line up.
          */
-        PERFORM periods._require_table_owner(history_table_id::regclass);
+        PERFORM periods._require_table_owner(caller, history_table_id::regclass);
 
         IF history_kind <> 'r' THEN
             RAISE EXCEPTION 'history relation "%" must be a regular table', history_table_id::regclass;
@@ -1062,6 +1093,11 @@ $function$;
  */
 CREATE FUNCTION periods.drop_system_versioning(table_name regclass, drop_behavior periods.drop_behavior DEFAULT 'RESTRICT', purge boolean DEFAULT false)
  RETURNS boolean
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE FUNCTION periods._drop_system_versioning(caller oid, table_name regclass, drop_behavior periods.drop_behavior, purge boolean DEFAULT false)
+ RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO pg_catalog, pg_temp
@@ -1076,7 +1112,7 @@ BEGIN
     END IF;
 
     /* Always serialize operations on our catalogs */
-    PERFORM periods._serialize(table_name);
+    PERFORM periods._serialize(caller, table_name);
 
     /*
      * REFERENCES:
@@ -1126,7 +1162,7 @@ BEGIN
      * all.
      */
     IF NOT is_dropped AND purge THEN
-        PERFORM periods.drop_system_time_period(table_name, drop_behavior, purge);
+        PERFORM periods._drop_system_time_period(caller, table_name, drop_behavior, purge);
         EXECUTE format('DROP TABLE %s %s', system_versioning_row.history_table_name, drop_behavior);
     END IF;
 
@@ -1146,6 +1182,11 @@ $function$;
  */
 CREATE FUNCTION periods.drop_system_time_period(table_name regclass, drop_behavior periods.drop_behavior DEFAULT 'RESTRICT', purge boolean DEFAULT false)
  RETURNS boolean
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'call_internal_function';
+
+CREATE FUNCTION periods._drop_system_time_period(caller oid, table_name regclass, drop_behavior periods.drop_behavior, purge boolean DEFAULT false)
+ RETURNS boolean
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO pg_catalog, pg_temp
@@ -1164,7 +1205,7 @@ BEGIN
     END IF;
 
     /* Authorize and serialize this periods DDL operation */
-    PERFORM periods._serialize(table_name);
+    PERFORM periods._serialize(caller, table_name);
 
     /*
      * Has the table been dropped already?  This could happen if the period is
@@ -1214,7 +1255,7 @@ BEGIN
             SELECT FROM periods.system_versioning AS sv
             WHERE (sv.table_name, sv.period_name) = (table_name, period_name))
         THEN
-            PERFORM periods.drop_system_versioning(table_name, drop_behavior, purge);
+            PERFORM periods._drop_system_versioning(caller, table_name, drop_behavior, purge);
         END IF;
     END IF;
 
@@ -1271,7 +1312,8 @@ BEGIN
         WHERE dobj.object_type = 'table'
         ORDER BY dobj.ordinality
     LOOP
-        PERFORM periods.drop_system_time_period(table_name, 'CASCADE', true);
+        /* The table is gone, so it doesn't matter who the caller is */
+        PERFORM periods._drop_system_time_period(NULL, table_name, 'CASCADE', true);
     END LOOP;
 
     /*
@@ -1789,6 +1831,17 @@ BEGIN
     END IF;
 END;
 $function$;
+
+REVOKE EXECUTE ON FUNCTION
+    periods._add_system_time_period(oid, regclass, name, name, name, name, name, name, name, name[]),
+    periods._add_system_versioning(oid, regclass, name, name, name, name, name, name),
+    periods._choose_name(text[], text, text, integer),
+    periods._drop_system_time_period(oid, regclass, periods.drop_behavior, boolean),
+    periods._drop_system_versioning(oid, regclass, periods.drop_behavior, boolean),
+    periods._require_table_owner(oid, regclass),
+    periods._serialize(oid, regclass),
+    periods._set_system_time_period_excluded_columns(oid, regclass, name[])
+FROM PUBLIC;
 
 CREATE EVENT TRIGGER periods_drop_protection ON sql_drop EXECUTE FUNCTION periods.drop_protection();
 CREATE EVENT TRIGGER periods_rename_following ON ddl_command_end EXECUTE FUNCTION periods.rename_following();
