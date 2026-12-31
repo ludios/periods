@@ -26,12 +26,12 @@
 #include "utils/datum.h"
 #include "utils/elog.h"
 #include "utils/fmgrprotos.h"
-#include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
+#include "utils/usercontext.h"
 
 #if PG_VERSION_NUM < 180000
 #error "periods requires PostgreSQL 18 or later"
@@ -933,20 +933,18 @@ Datum call_internal_function(PG_FUNCTION_ARGS) {
 }
 
 /*
- * Run an SQL command as the owner of a table, like PostgreSQL runs its own
- * maintenance commands, and undo all changes to settings that it made.
+ * Run an SQL command as the owner of a table, and undo all changes that it made
+ * to settings.
  *
  * Takes the OID of the table and the command.
  */
 Datum execute_as_owner(PG_FUNCTION_ARGS) {
-	Oid       table_id = PG_GETARG_OID(0);
-	char     *command  = text_to_cstring(PG_GETARG_TEXT_PP(1));
-	HeapTuple tuple;
-	Oid       owner;
-	Oid       save_userid;
-	int       save_sec_context;
-	int       save_nestlevel;
-	int       ret;
+	Oid         table_id = PG_GETARG_OID(0);
+	char       *command  = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	HeapTuple   tuple;
+	Oid         owner;
+	UserContext ucxt;
+	int         ret;
 
 	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(table_id));
 	if (!HeapTupleIsValid(tuple)) {
@@ -955,9 +953,7 @@ Datum execute_as_owner(PG_FUNCTION_ARGS) {
 	owner = ((Form_pg_class) GETSTRUCT(tuple))->relowner;
 	ReleaseSysCache(tuple);
 
-	GetUserIdAndSecContext(&save_userid, &save_sec_context);
-	SetUserIdAndSecContext(owner, save_sec_context | SECURITY_RESTRICTED_OPERATION);
-	save_nestlevel = NewGUCNestLevel();
+	SwitchToUntrustedUser(owner, &ucxt);
 
 	if (SPI_connect() != SPI_OK_CONNECT) {
 		elog(ERROR, "SPI_connect failed");
@@ -970,8 +966,7 @@ Datum execute_as_owner(PG_FUNCTION_ARGS) {
 		elog(ERROR, "SPI_finish failed");
 	}
 
-	AtEOXact_GUC(false, save_nestlevel);
-	SetUserIdAndSecContext(save_userid, save_sec_context);
+	RestoreUserContext(&ucxt);
 
 	PG_RETURN_VOID();
 }
