@@ -69,6 +69,10 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - The history has the values of virtual generated columns.  Previously, they
     were NULL there.  The upgrade doesn't change existing rows.
 
+  - An `UPDATE` of only excluded columns no longer fails if a stored generated
+    column depends on one of them, or if it makes PostgreSQL store another
+    column out of line.
+
 ## [7.0.0] – 2026-08-30
 
 New extension SQL version 7.0.0; existing 1.2 installations get the fixes with

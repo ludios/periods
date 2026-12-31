@@ -127,3 +127,58 @@ SELECT periods.drop_system_versioning('excl', drop_behavior => 'CASCADE', purge 
 (1 row)
 
 DROP TABLE excl;
+/* An excluded column can feed a generated one, or be so large that another column moves out of line */
+CREATE TABLE excl_storage (
+    value text,
+    flap text,
+    doubled text GENERATED ALWAYS AS (flap || flap) STORED
+);
+ALTER TABLE excl_storage ALTER value SET STORAGE EXTERNAL, ALTER flap SET STORAGE MAIN;
+SELECT periods.add_system_time_period('excl_storage', excluded_column_names => ARRAY['flap']);
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('excl_storage');
+NOTICE:  history table "public.excl_storage_history" created for "public.excl_storage", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+INSERT INTO excl_storage (value, flap) VALUES (repeat('v', 1500), 'off');
+UPDATE excl_storage SET flap = 'on';
+SELECT left(value, 3), flap, doubled FROM excl_storage_with_history;
+ left | flap | doubled 
+------+------+---------
+ vvv  | on   | onon
+(1 row)
+
+UPDATE excl_storage SET flap = (SELECT string_agg(md5(i::text), '') FROM generate_series(1, 50) AS i);
+SELECT left(value, 3), left(flap, 3), pg_column_toast_chunk_id(value) IS NOT NULL AS out_of_line FROM excl_storage;
+ left | left | out_of_line 
+------+------+-------------
+ vvv  | c4c  | t
+(1 row)
+
+SELECT count(*) FROM excl_storage_history;
+ count 
+-------
+     0
+(1 row)
+
+UPDATE excl_storage SET value = 'v';
+SELECT left(value, 3), left(flap, 3) FROM excl_storage_history;
+ left | left 
+------+------
+ vvv  | c4c
+(1 row)
+
+SELECT periods.drop_system_versioning('excl_storage', drop_behavior => 'CASCADE', purge => true);
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+DROP TABLE excl_storage;

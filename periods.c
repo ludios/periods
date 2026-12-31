@@ -253,13 +253,20 @@ static bool OnlyExcludedColumnsChanged(Relation rel, HeapTuple old_row, HeapTupl
 	}
 
 	for (i = 1; i <= tupdesc->natts; i++) {
+		Form_pg_attribute attr = TupleDescAttr(tupdesc, i-1);
 		Datum old_datum, new_datum;
 		bool  old_isnull, new_isnull;
-		int16 typlen;
-		bool  typbyval;
 
 		/* Ignore if deleted column */
-		if (TupleDescAttr(tupdesc, i-1)->attisdropped) {
+		if (attr->attisdropped) {
+			continue;
+		}
+
+		/*
+		 * Ignore if generated column.  It changes only if a column that it
+		 * depends on does, and a BEFORE trigger can't see its new value yet.
+		 */
+		if (attr->attgenerated != '\0') {
 			continue;
 		}
 
@@ -284,10 +291,14 @@ static bool OnlyExcludedColumnsChanged(Relation rel, HeapTuple old_row, HeapTupl
 			continue;
 		}
 
-		/* Do a fairly strict binary comparison of the values */
-		typlen   = TupleDescAttr(tupdesc, i-1)->attlen;
-		typbyval = TupleDescAttr(tupdesc, i-1)->attbyval;
-		if (!datumIsEqual(old_datum, new_datum, typbyval, typlen)) {
+		/*
+		 * Do a fairly strict binary comparison of the values.  An AFTER trigger
+		 * can see a value compressed or out of line which is unchanged and
+		 * wasn't stored like that when the BEFORE trigger saw it.  So if the
+		 * stored forms differ, compare what they stand for.
+		 */
+		if (!datumIsEqual(old_datum, new_datum, attr->attbyval, attr->attlen) &&
+		    !datum_image_eq(old_datum, new_datum, attr->attbyval, attr->attlen)) {
 			return false;
 		}
 	}
