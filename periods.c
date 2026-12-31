@@ -21,6 +21,7 @@
 #include "rewrite/rewriteHandler.h"
 #include "storage/lmgr.h"
 #include "tcop/deparse_utility.h"
+#include "utils/acl.h"
 #include "utils/aclchk_internal.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
@@ -46,6 +47,7 @@ PGDLLEXPORT Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum write_history(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum truncate_system_versioning(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum call_internal_function(PG_FUNCTION_ARGS);
+PGDLLEXPORT Datum require_table_owner(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum execute_as_owner(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum grant_targets(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum in_extension_script(PG_FUNCTION_ARGS);
@@ -55,6 +57,7 @@ PG_FUNCTION_INFO_V1(generated_always_as_row_start_end);
 PG_FUNCTION_INFO_V1(write_history);
 PG_FUNCTION_INFO_V1(truncate_system_versioning);
 PG_FUNCTION_INFO_V1(call_internal_function);
+PG_FUNCTION_INFO_V1(require_table_owner);
 PG_FUNCTION_INFO_V1(execute_as_owner);
 PG_FUNCTION_INFO_V1(grant_targets);
 PG_FUNCTION_INFO_V1(in_extension_script);
@@ -980,6 +983,28 @@ Datum call_internal_function(PG_FUNCTION_ARGS) {
 	fcinfo->isnull = internal->isnull;
 
 	return result;
+}
+
+/*
+ * Raise an error unless a role may act as the owner of a table, and lock the
+ * table so that nobody can change its owner until the end of the transaction.
+ *
+ * Takes the OIDs of the role and the table.  The role may be NULL only if the
+ * table was dropped already.  In that case, this returns normally.
+ */
+Datum require_table_owner(PG_FUNCTION_ARGS) {
+	Oid role     = PG_ARGISNULL(0) ? InvalidOid : PG_GETARG_OID(0);
+	Oid table_id = PG_GETARG_OID(1);
+
+	LockRelationOid(table_id, AccessShareLock);
+
+	/* This looks at the latest state, unlike a query in a REPEATABLE READ transaction */
+	if (SearchSysCacheExists1(RELOID, ObjectIdGetDatum(table_id)) &&
+	    !object_ownercheck(RelationRelationId, table_id, role)) {
+		aclcheck_error(ACLCHECK_NOT_OWNER, OBJECT_TABLE, get_rel_name(table_id));
+	}
+
+	PG_RETURN_VOID();
 }
 
 /*

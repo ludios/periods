@@ -17,8 +17,8 @@ step s1_drop: SELECT periods.drop_system_time_period('a');
 ERROR:  could not serialize access due to concurrent update
 step s1_commit: COMMIT;
 step s3_check: 
-    SELECT table_name FROM periods.periods;
-    SELECT table_name FROM periods.system_time_periods;
+    SELECT table_name FROM periods.periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_time_periods ORDER BY table_name::text;
     SELECT table_name FROM periods.system_versioning;
 
 table_name
@@ -54,8 +54,8 @@ step s1_version: SELECT periods.add_system_versioning('a');
 ERROR:  could not serialize access due to concurrent update
 step s1_commit: COMMIT;
 step s3_check: 
-    SELECT table_name FROM periods.periods;
-    SELECT table_name FROM periods.system_time_periods;
+    SELECT table_name FROM periods.periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_time_periods ORDER BY table_name::text;
     SELECT table_name FROM periods.system_versioning;
 
 table_name
@@ -65,6 +65,150 @@ table_name
 table_name
 ----------
 (0 rows)
+
+table_name
+----------
+(0 rows)
+
+
+starting permutation: s1_snapshot s2_period_b s1_period_b s1_commit s3_check
+step s1_snapshot: SELECT count(*) FROM periods.system_versioning;
+count
+-----
+    0
+(1 row)
+
+step s2_period_b: SELECT periods.add_system_time_period('b');
+add_system_time_period
+----------------------
+t                     
+(1 row)
+
+step s1_period_b: SELECT periods.add_system_time_period('b');
+ERROR:  could not serialize access due to concurrent update
+step s1_commit: COMMIT;
+step s3_check: 
+    SELECT table_name FROM periods.periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_time_periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_versioning;
+
+table_name
+----------
+a         
+b         
+(2 rows)
+
+table_name
+----------
+a         
+b         
+(2 rows)
+
+table_name
+----------
+(0 rows)
+
+
+starting permutation: s1_snapshot s2_version s1_period_h s1_commit s3_check
+step s1_snapshot: SELECT count(*) FROM periods.system_versioning;
+count
+-----
+    0
+(1 row)
+
+step s2_version: SELECT periods.add_system_versioning('a');
+add_system_versioning
+---------------------
+                     
+(1 row)
+
+step s1_period_h: SELECT periods.add_system_time_period('a_history');
+ERROR:  could not serialize access due to concurrent update
+step s1_commit: COMMIT;
+step s3_check: 
+    SELECT table_name FROM periods.periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_time_periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_versioning;
+
+table_name
+----------
+a         
+(1 row)
+
+table_name
+----------
+a         
+(1 row)
+
+table_name
+----------
+a         
+(1 row)
+
+
+starting permutation: s1_snapshot s2_period_h s1_version s1_commit s3_check
+step s1_snapshot: SELECT count(*) FROM periods.system_versioning;
+count
+-----
+    0
+(1 row)
+
+step s2_period_h: SELECT periods.add_system_time_period('a_history');
+add_system_time_period
+----------------------
+t                     
+(1 row)
+
+step s1_version: SELECT periods.add_system_versioning('a');
+ERROR:  could not serialize access due to concurrent update
+step s1_commit: COMMIT;
+step s3_check: 
+    SELECT table_name FROM periods.periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_time_periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_versioning;
+
+table_name
+----------
+a         
+a_history 
+(2 rows)
+
+table_name
+----------
+a         
+a_history 
+(2 rows)
+
+table_name
+----------
+(0 rows)
+
+
+starting permutation: s1_snapshot s2_owner s1_drop_role s1_commit s3_check
+step s1_snapshot: SELECT count(*) FROM periods.system_versioning;
+count
+-----
+    0
+(1 row)
+
+step s2_owner: ALTER TABLE a OWNER TO CURRENT_USER;
+step s1_drop_role: SET LOCAL ROLE periods_former_owner; SELECT periods.drop_system_time_period('a');
+ERROR:  must be owner of table a
+step s1_commit: COMMIT;
+step s3_check: 
+    SELECT table_name FROM periods.periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_time_periods ORDER BY table_name::text;
+    SELECT table_name FROM periods.system_versioning;
+
+table_name
+----------
+a         
+(1 row)
+
+table_name
+----------
+a         
+(1 row)
 
 table_name
 ----------

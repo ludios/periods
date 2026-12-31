@@ -36,6 +36,13 @@ BEGIN
 END;
 $do$;
 
+/* periods--8.0.0.sql describes this */
+CREATE TABLE periods._ddl_locks (
+    table_id oid NOT NULL,
+
+    PRIMARY KEY (table_id)
+);
+
 /*
  * The functions that change.  periods--8.0.0.sql describes them.
  *
@@ -45,24 +52,8 @@ $do$;
 
 CREATE OR REPLACE FUNCTION periods._require_table_owner(caller oid, table_name regclass)
  RETURNS void
- LANGUAGE plpgsql
- STABLE
- SET search_path TO pg_catalog, pg_temp
-AS
-$function$
-#variable_conflict use_variable
-BEGIN
-    IF EXISTS (
-        SELECT
-        FROM pg_catalog.pg_class AS c
-        WHERE c.oid = table_name
-          AND pg_catalog.pg_has_role(caller, c.relowner, 'USAGE') IS NOT TRUE)
-    THEN
-        RAISE EXCEPTION 'must be owner of table %', table_name
-            USING ERRCODE = 'insufficient_privilege';
-    END IF;
-END;
-$function$;
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'require_table_owner';
 
 CREATE OR REPLACE FUNCTION periods._serialize(caller oid, table_name regclass)
  RETURNS void
@@ -70,17 +61,12 @@ CREATE OR REPLACE FUNCTION periods._serialize(caller oid, table_name regclass)
  SET search_path TO pg_catalog, pg_temp
 AS
 $function$
-/* XXX: Is this the best way to do locking? */
-SELECT pg_catalog.pg_advisory_xact_lock('periods.periods'::regclass::oid::integer, table_name::oid::integer);
-SELECT periods._require_table_owner(caller, table_name);
+/* Do this before anything locks the table, or else two operations could deadlock */
+INSERT INTO periods._ddl_locks (table_id)
+VALUES (table_name)
+ON CONFLICT (table_id) DO UPDATE SET table_id = EXCLUDED.table_id;
 
-/*
- * A REPEATABLE READ transaction doesn't see an operation that ended after its
- * snapshot was taken, and could contradict it.  Each operation updates the row
- * of the table, so that such a transaction fails here with a serialization
- * error.
- */
-UPDATE periods.periods AS p SET period_name = p.period_name WHERE p.table_name = $2;
+SELECT periods._require_table_owner(caller, table_name);
 $function$;
 
 CREATE OR REPLACE FUNCTION periods._execute_as_owner(table_name regclass, command text)
@@ -675,6 +661,10 @@ DECLARE
     start_column_name name;
     end_column_name name;
 BEGIN
+    IF table_name IS NULL THEN
+        RAISE EXCEPTION 'no table name specified';
+    END IF;
+
     /* Always serialize operations on our catalogs */
     PERFORM periods._serialize(caller, table_name);
 
@@ -836,9 +826,6 @@ BEGIN
      * not defined by the SQL standard).  Only regular tables can serve as
      * history tables for now; the rest of the machinery (privilege and
      * ownership maintenance, in particular) only handles those.
-     *
-     * There shouldn't be any concurrency issues here because our main catalog
-     * is locked.
      */
     SELECT c.oid, c.relkind
     INTO history_table_id, history_kind
@@ -1466,6 +1453,8 @@ $function$;
 /* All that remains is SYSTEM_TIME */
 ALTER TABLE periods.periods
     ADD CONSTRAINT periods_period_name_check CHECK (period_name = 'system_time');
+
+COMMENT ON TABLE periods.periods IS 'The main catalog for periods.  All "DDL" operations for periods must first call _serialize().';
 
 /* pg_restore --jobs can load the rows of these tables in any order */
 ALTER TABLE periods.system_time_periods

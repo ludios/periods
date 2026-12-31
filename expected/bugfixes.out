@@ -707,15 +707,15 @@ SET SESSION AUTHORIZATION b33_attacker;
 SELECT count(*) FROM b33.versioned;
 ERROR:  permission denied for table versioned
 SELECT periods.add_system_time_period('b33.plain');
-ERROR:  must be owner of table b33.plain
+ERROR:  must be owner of table plain
 SELECT periods.add_system_versioning('b33.plain');
-ERROR:  must be owner of table b33.plain
+ERROR:  must be owner of table plain
 SELECT periods.set_system_time_period_excluded_columns('b33.versioned', ARRAY['val']);
-ERROR:  must be owner of table b33.versioned
+ERROR:  must be owner of table versioned
 SELECT periods.drop_system_versioning('b33.versioned', drop_behavior => 'CASCADE', purge => true);
-ERROR:  must be owner of table b33.versioned
+ERROR:  must be owner of table versioned
 SELECT periods.drop_system_time_period('b33.versioned', drop_behavior => 'CASCADE', purge => true);
-ERROR:  must be owner of table b33.versioned
+ERROR:  must be owner of table versioned
 /* add_system_versioning() adopts a matching history table and reassigns its owner. */
 CREATE TABLE b33a.base (id integer PRIMARY KEY, val text);
 SELECT periods.add_system_time_period('b33a.base');
@@ -725,7 +725,7 @@ SELECT periods.add_system_time_period('b33a.base');
 (1 row)
 
 SELECT periods.add_system_versioning('b33a.base', 'spoils');
-ERROR:  must be owner of table b33a.spoils
+ERROR:  must be owner of table spoils
 SELECT relowner::regrole AS spoils_owner
 FROM pg_catalog.pg_class WHERE oid = 'b33a.spoils'::regclass;
  spoils_owner 
@@ -737,7 +737,7 @@ FROM pg_catalog.pg_class WHERE oid = 'b33a.spoils'::regclass;
 RESET SESSION AUTHORIZATION;
 SET ROLE b33_attacker;
 SELECT periods.add_system_time_period('b33.plain');
-ERROR:  must be owner of table b33.plain
+ERROR:  must be owner of table plain
 RESET ROLE;
 /* What must keep working: a member of the owning role may do all of it. */
 GRANT b33_victim TO b33_attacker;

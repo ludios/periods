@@ -66,7 +66,9 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     does.  7.0.0 checked the role of the session.  So if a superuser analyzed a
     table that had an index on a function, that function could remove the SYSTEM
     VERSIONING of any table.  Conversely, a `SECURITY DEFINER` function that
-    belongs to the owner of a table may now call them for that table.
+    belongs to the owner of a table may now call them for that table.  They also
+    check the current owner of the table.  Previously, a `REPEATABLE READ`
+    transaction of a former owner could still use them.
 
   - If a table has row-level security, its history table has it too, and the view
     applies the policies of both tables to the role that uses it.  Previously, a

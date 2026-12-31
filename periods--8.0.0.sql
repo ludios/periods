@@ -37,7 +37,7 @@ CREATE TABLE periods.periods (
 GRANT SELECT ON TABLE periods.periods TO PUBLIC;
 SELECT pg_catalog.pg_extension_config_dump('periods.periods', '');
 
-COMMENT ON TABLE periods.periods IS 'The main catalog for periods.  All "DDL" operations for periods must first take an exclusive lock on this table.';
+COMMENT ON TABLE periods.periods IS 'The main catalog for periods.  All "DDL" operations for periods must first call _serialize().';
 
 CREATE TABLE periods.system_time_periods (
     table_name regclass NOT NULL,
@@ -95,6 +95,17 @@ SELECT pg_catalog.pg_extension_config_dump('periods.system_versioning', '');
 COMMENT ON TABLE periods.system_versioning IS 'A registry of tables with SYSTEM VERSIONING';
 
 /*
+ * A row for each table that _serialize() was ever called for.  Rows can outlive
+ * their table, and don't mean anything.  This has plain OIDs because pg_dump
+ * leaves the rows out.
+ */
+CREATE TABLE periods._ddl_locks (
+    table_id oid NOT NULL,
+
+    PRIMARY KEY (table_id)
+);
+
+/*
  * Functions.
  *
  * Those that change our catalogs come in pairs.  Everybody may call, for
@@ -115,38 +126,28 @@ COMMENT ON TABLE periods.system_versioning IS 'A registry of tables with SYSTEM 
 /*
  * Raise an error unless a role may act as the owner of a table.  This is the
  * test that PostgreSQL applies to ALTER TABLE: membership in the owning role
- * counts, but only if the role has its privileges without a SET ROLE.
+ * counts, but only if the role has its privileges without a SET ROLE.  This also
+ * keeps the owner from changing until the end of the transaction.
  *
  * caller:     the role.  May be NULL only if the table was dropped.
- * table_name: the table.  If it is NULL or was dropped already, there is
- *             nothing left to protect, and this returns normally.
+ * table_name: the table.  If it was dropped already, there is nothing left to
+ *             protect, and this returns normally.
  */
 CREATE FUNCTION periods._require_table_owner(caller oid, table_name regclass)
  RETURNS void
- LANGUAGE plpgsql
- STABLE
- SET search_path TO pg_catalog, pg_temp
-AS
-$function$
-#variable_conflict use_variable
-BEGIN
-    IF EXISTS (
-        SELECT
-        FROM pg_catalog.pg_class AS c
-        WHERE c.oid = table_name
-          AND pg_catalog.pg_has_role(caller, c.relowner, 'USAGE') IS NOT TRUE)
-    THEN
-        RAISE EXCEPTION 'must be owner of table %', table_name
-            USING ERRCODE = 'insufficient_privilege';
-    END IF;
-END;
-$function$;
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'require_table_owner';
 
 /*
  * Begin a periods DDL operation: wait for other periods DDL on the same table,
  * keep out any more of it until the end of the transaction, and check that the
  * caller owns the table.  Every function that changes our catalogs must call
  * this first.
+ *
+ * A REPEATABLE READ transaction doesn't see an operation that ended after its
+ * snapshot was taken, and could contradict it.  PostgreSQL raises a
+ * serialization error here for such a transaction, because it doesn't see the
+ * row that is in its way.
  *
  * caller:     the role that asks for the operation.  May be NULL only if the
  *             table was dropped.
@@ -158,17 +159,12 @@ CREATE FUNCTION periods._serialize(caller oid, table_name regclass)
  SET search_path TO pg_catalog, pg_temp
 AS
 $function$
-/* XXX: Is this the best way to do locking? */
-SELECT pg_catalog.pg_advisory_xact_lock('periods.periods'::regclass::oid::integer, table_name::oid::integer);
-SELECT periods._require_table_owner(caller, table_name);
+/* Do this before anything locks the table, or else two operations could deadlock */
+INSERT INTO periods._ddl_locks (table_id)
+VALUES (table_name)
+ON CONFLICT (table_id) DO UPDATE SET table_id = EXCLUDED.table_id;
 
-/*
- * A REPEATABLE READ transaction doesn't see an operation that ended after its
- * snapshot was taken, and could contradict it.  Each operation updates the row
- * of the table, so that such a transaction fails here with a serialization
- * error.
- */
-UPDATE periods.periods AS p SET period_name = p.period_name WHERE p.table_name = $2;
+SELECT periods._require_table_owner(caller, table_name);
 $function$;
 
 /*
@@ -922,6 +918,10 @@ DECLARE
     start_column_name name;
     end_column_name name;
 BEGIN
+    IF table_name IS NULL THEN
+        RAISE EXCEPTION 'no table name specified';
+    END IF;
+
     /* Always serialize operations on our catalogs */
     PERFORM periods._serialize(caller, table_name);
 
@@ -1102,9 +1102,6 @@ BEGIN
      * not defined by the SQL standard).  Only regular tables can serve as
      * history tables for now; the rest of the machinery (privilege and
      * ownership maintenance, in particular) only handles those.
-     *
-     * There shouldn't be any concurrency issues here because our main catalog
-     * is locked.
      */
     SELECT c.oid, c.relkind
     INTO history_table_id, history_kind
