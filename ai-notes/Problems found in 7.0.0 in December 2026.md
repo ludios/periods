@@ -8,10 +8,6 @@ The functions are in `periods--8.0.0.sql`. Until 8.0.0 is deployed, a fix to a f
 
 The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-19) or later, which is the deployed state. The script of 7.0.0 changed several times before that without a new version, and the upgrade doesn't account for the earlier states: it fails, or leaves old functions behind.
 
-## Security
-
-- **Row-level security doesn't apply to the history.** If a policy shows a role only one row of the base table, that role can still read all rows, old and current, through `t_with_history`, and all old rows in `t_history`. The view runs with the privileges of its owner, and the history table doesn't get the policies of the base table.
-
 ## Correctness
 
 - **ADD COLUMN on a versioned table succeeds, and the history silently lacks the column** (also in 1.2). The README's procedure avoids it. `add_system_versioning()` already has a query that compares the columns, which `health_checks()` could use too.

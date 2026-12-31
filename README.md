@@ -189,6 +189,20 @@ COMMIT;
 The privileges are automatically fixed when system versioning is
 resumed.
 
+If the table has row-level security, the history table gets it too. The
+policies of the table don’t apply to the history table, though. Until
+you create policies on it, only its owner and roles that bypass
+row-level security can read historical rows:
+
+``` sql
+CREATE POLICY own_rows ON t         USING (owner = current_user);
+CREATE POLICY own_rows ON t_history USING (owner = current_user);
+```
+
+The view and the functions that query the past apply both to the role
+that uses them. That role needs the `SELECT` privilege on the table,
+even if it uses them through a view that belongs to another role.
+
 ## Altering a table with system versioning
 
 The SQL Standard does not say much about what should happen to a table
@@ -245,6 +259,11 @@ ALTER EXTENSION periods UPDATE;
 
 If the database has a version older than 7.0.0, first run
 `ALTER EXTENSION periods UPDATE TO '7.0.0'`.
+
+If a table with system versioning has row-level security, the upgrade
+turns that on for its history table, and warns about it. From then on,
+other roles can’t read historical rows until you create policies on the
+history table, as described above.
 
 Version 8.0.0 removed application time. The upgrade fails, and changes
 nothing, if the database still has an application-time period, a unique

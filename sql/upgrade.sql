@@ -79,6 +79,12 @@ SELECT periods.add_system_versioning('upg');
 INSERT INTO upg (id, val) VALUES (1, 'before');
 UPDATE upg SET val = 'before, updated';
 
+/* 7.0.0 didn't carry the second GRANT and the row-level security over to the history */
+GRANT SELECT ON upg TO PUBLIC;
+GRANT SELECT ON upg TO pg_monitor;
+ALTER TABLE upg ENABLE ROW LEVEL SECURITY;
+SELECT relrowsecurity, relacl::text ~ 'pg_monitor=r' AS has_grant FROM pg_class WHERE oid = 'upg_history'::regclass;
+
 /* The upgrade must refuse to drop anything that is in use */
 CREATE EXTENSION btree_gist;
 CREATE TABLE app (id integer, s integer, e integer);
@@ -98,6 +104,10 @@ SELECT extversion FROM pg_extension WHERE extname = 'periods';
 
 ALTER EXTENSION periods UPDATE;
 SELECT extversion FROM pg_extension WHERE extname = 'periods';
+
+/* The upgrade does, and not in a way that makes pg_dump leave out the privileges */
+SELECT relrowsecurity, relacl::text ~ 'pg_monitor=r' AS has_grant FROM pg_class WHERE oid = 'upg_history'::regclass;
+SELECT count(*) FROM pg_init_privs WHERE (classoid, objoid) = ('pg_class'::regclass, 'upg_history'::regclass);
 
 /* Versioning goes on as before */
 UPDATE upg SET val = 'after';

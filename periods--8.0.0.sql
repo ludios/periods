@@ -234,6 +234,15 @@ CREATE FUNCTION periods._grant_targets(command pg_ddl_command)
 AS 'MODULE_PATHNAME', 'grant_targets';
 
 /*
+ * Return whether this runs in the script of a CREATE EXTENSION or ALTER
+ * EXTENSION UPDATE command, of any extension.
+ */
+CREATE FUNCTION periods._in_extension_script()
+ RETURNS boolean
+ LANGUAGE c
+AS 'MODULE_PATHNAME', 'in_extension_script';
+
+/*
  * Compare the privileges on the history objects with those on their tables.
  *
  * The history objects of a table are the history table, the view and the
@@ -316,8 +325,9 @@ JOIN objects AS o USING (object_id);
 $function$;
 
 /*
- * Give the history objects of all tables the owners of those tables, and the
- * privileges that _wrong_privileges() describes.
+ * Give the history objects of all tables the owners of those tables, the
+ * privileges that _wrong_privileges() describes, and row-level security if the
+ * table has it.
  *
  * This doesn't fire event triggers, because our own would reject these GRANT
  * and REVOKE commands.
@@ -332,6 +342,7 @@ $function$
 #variable_conflict use_variable
 DECLARE
     cmd text;
+    r record;
 BEGIN
     /* A change of the owner changes the privileges too, so do this first */
     FOR cmd IN
@@ -374,6 +385,48 @@ BEGIN
         FROM periods._wrong_privileges() AS wp
         WHERE NOT wp.is_granted
         GROUP BY wp.privilege, wp.object_type, wp.object_name
+    LOOP
+        EXECUTE cmd;
+    END LOOP;
+
+    /*
+     * If the table has row-level security, the history table must have it too.
+     * It needs its own policies, because those of the table can mention the
+     * table by name.  Until it has some, only its owner sees its rows.  Don't
+     * turn it off if the table doesn't have it: that would show rows which a
+     * policy of the history table hides.
+     */
+    FOR r IN
+        SELECT sv.table_name, sv.history_table_name, t.relforcerowsecurity AS is_forced
+        FROM periods.system_versioning AS sv
+        JOIN pg_catalog.pg_class AS t ON t.oid = sv.table_name
+        JOIN pg_catalog.pg_class AS ht ON ht.oid = sv.history_table_name
+        WHERE t.relrowsecurity
+          AND NOT (ht.relrowsecurity AND ht.relforcerowsecurity >= t.relforcerowsecurity)
+    LOOP
+        EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', r.history_table_name);
+        IF r.is_forced THEN
+            EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', r.history_table_name);
+        END IF;
+        RAISE WARNING 'history table "%" now has row-level security, because table "%" has it',
+            r.history_table_name, r.table_name
+            USING HINT = 'The policies of the table don''t apply to the history table. Create policies on it for the roles that should see the history.';
+    END LOOP;
+
+    /*
+     * The view must apply the policies to whoever uses it, instead of to its
+     * owner.  Leave the views of other tables alone, because this also makes a
+     * view that is built on them ask for the privileges of its user.
+     */
+    FOR cmd IN
+        SELECT format('ALTER VIEW %s SET (security_invoker = true)', sv.view_name)
+        FROM periods.system_versioning AS sv
+        JOIN pg_catalog.pg_class AS t ON t.oid = sv.table_name
+        JOIN pg_catalog.pg_class AS v ON v.oid = sv.view_name
+        WHERE t.relrowsecurity
+          AND NOT EXISTS (
+            SELECT FROM pg_catalog.pg_options_to_table(v.reloptions) AS o
+            WHERE o.option_name = 'security_invoker' AND o.option_value::boolean)
     LOOP
         EXECUTE cmd;
     END LOOP;
@@ -1714,6 +1767,15 @@ BEGIN
         RETURN;
     END IF;
 
+    /*
+     * Wait for the end of an extension's script, too.  PostgreSQL takes the
+     * privileges which are granted in there for a part of the extension, and
+     * pg_dump then leaves them out.
+     */
+    IF periods._in_extension_script() THEN
+        RETURN;
+    END IF;
+
     /* Reject GRANT and REVOKE commands that name a history object and disagree with its table */
     FOR r IN
         SELECT wp.*, wp.privilege = CASE wp.object_type WHEN 'TABLE' THEN 'SELECT' ELSE 'EXECUTE' END AS is_read_privilege
@@ -1744,6 +1806,7 @@ REVOKE EXECUTE ON FUNCTION
     periods._drop_system_time_period(oid, regclass, periods.drop_behavior, boolean),
     periods._drop_system_versioning(oid, regclass, periods.drop_behavior, boolean),
     periods._grant_targets(pg_ddl_command),
+    periods._in_extension_script(),
     periods._require_table_owner(oid, regclass),
     periods._serialize(oid, regclass),
     periods._set_system_time_period_excluded_columns(oid, regclass, name[]),

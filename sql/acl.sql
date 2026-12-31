@@ -253,6 +253,61 @@ DROP TABLE readers, unrelated;
 DROP ROLE "periods acl, 4";
 DROP ROLE periods_acl_superuser;
 
+/* Row-level security hides rows of the history, too */
+
+CREATE TABLE rls (id integer, reader name);
+SELECT periods.add_system_time_period('rls');
+SELECT periods.add_system_versioning('rls');
+GRANT SELECT ON TABLE rls TO periods_acl_1, periods_acl_2;
+INSERT INTO rls VALUES (1, 'periods_acl_1'), (2, 'periods_acl_2');
+UPDATE rls SET id = id + 10;
+CREATE POLICY own_rows ON rls USING (reader = current_user);
+ALTER TABLE rls ENABLE ROW LEVEL SECURITY;
+SET ROLE TO periods_acl_1;
+SELECT id, reader FROM rls_with_history ORDER BY id;
+SELECT id, reader FROM rls_history ORDER BY id;
+SELECT id, reader FROM rls__as_of(now()) ORDER BY id;
+RESET ROLE;
+CREATE POLICY own_rows ON rls_history USING (reader = current_user);
+SET ROLE TO periods_acl_1;
+SELECT id, reader FROM rls_with_history ORDER BY id;
+SELECT id, reader FROM rls_history ORDER BY id;
+RESET ROLE;
+
+-- The policies don't keep the extension from writing history
+ALTER TABLE rls OWNER TO periods_acl_3;
+ALTER TABLE rls FORCE ROW LEVEL SECURITY;
+GRANT UPDATE ON TABLE rls TO periods_acl_1;
+SET ROLE TO periods_acl_1;
+UPDATE rls SET id = id + 100;
+SELECT id, reader FROM rls_with_history ORDER BY id;
+SET ROLE TO periods_acl_3;
+SELECT id, reader FROM rls_with_history ORDER BY id;
+RESET ROLE;
+SELECT id, reader FROM rls_with_history ORDER BY id;
+
+-- The view is a new one after this, and the history table keeps its policies
+SELECT periods.drop_system_versioning('rls');
+SELECT periods.add_system_versioning('rls');
+SET ROLE TO periods_acl_1;
+SELECT id, reader FROM rls_with_history ORDER BY id;
+RESET ROLE;
+SELECT periods.drop_system_versioning('rls', drop_behavior => 'CASCADE', purge => true);
+DROP TABLE rls;
+
+-- Without row-level security, a role can still use the history through a view of another role
+CREATE TABLE no_rls (id integer);
+SELECT periods.add_system_time_period('no_rls');
+SELECT periods.add_system_versioning('no_rls');
+CREATE VIEW no_rls_ids AS SELECT id FROM no_rls_with_history;
+GRANT SELECT ON TABLE no_rls_ids TO periods_acl_1;
+SET ROLE TO periods_acl_1;
+SELECT id FROM no_rls_ids;
+RESET ROLE;
+DROP VIEW no_rls_ids;
+SELECT periods.drop_system_versioning('no_rls', drop_behavior => 'CASCADE', purge => true);
+DROP TABLE no_rls;
+
 /* Clean up */
 
 DROP ROLE periods_acl_1;

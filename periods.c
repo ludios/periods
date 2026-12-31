@@ -7,6 +7,7 @@
 #include "access/xact.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
+#include "commands/extension.h"
 #include "commands/tablecmds.h"
 #include "commands/trigger.h"
 #include "datatype/timestamp.h"
@@ -41,6 +42,7 @@ PGDLLEXPORT Datum write_history(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum truncate_system_versioning(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum call_internal_function(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum grant_targets(PG_FUNCTION_ARGS);
+PGDLLEXPORT Datum in_extension_script(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum outer_user(PG_FUNCTION_ARGS);
 
 PG_FUNCTION_INFO_V1(generated_always_as_row_start_end);
@@ -48,6 +50,7 @@ PG_FUNCTION_INFO_V1(write_history);
 PG_FUNCTION_INFO_V1(truncate_system_versioning);
 PG_FUNCTION_INFO_V1(call_internal_function);
 PG_FUNCTION_INFO_V1(grant_targets);
+PG_FUNCTION_INFO_V1(in_extension_script);
 PG_FUNCTION_INFO_V1(outer_user);
 
 /* Define some SQLSTATEs that might not exist */
@@ -949,6 +952,14 @@ Datum grant_targets(PG_FUNCTION_ARGS) {
 	}
 
 	PG_RETURN_ARRAYTYPE_P(construct_array_builtin(oids, list_length(objects), OIDOID));
+}
+
+/*
+ * Whether this runs in the script of a CREATE EXTENSION or ALTER EXTENSION
+ * UPDATE command.
+ */
+Datum in_extension_script(PG_FUNCTION_ARGS) {
+	PG_RETURN_BOOL(creating_extension);
 }
 
 /*
