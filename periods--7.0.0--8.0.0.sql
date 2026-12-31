@@ -73,6 +73,14 @@ $function$
 /* XXX: Is this the best way to do locking? */
 SELECT pg_catalog.pg_advisory_xact_lock('periods.periods'::regclass::oid::integer, table_name::oid::integer);
 SELECT periods._require_table_owner(caller, table_name);
+
+/*
+ * A REPEATABLE READ transaction doesn't see an operation that ended after its
+ * snapshot was taken, and could contradict it.  Each operation updates the row
+ * of the table, so that such a transaction fails here with a serialization
+ * error.
+ */
+UPDATE periods.periods AS p SET period_name = p.period_name WHERE p.table_name = $2;
 $function$;
 
 CREATE OR REPLACE FUNCTION periods._grant_targets(command pg_ddl_command)
@@ -1013,7 +1021,7 @@ BEGIN
         RETURN false;
     END IF;
 
-    IF drop_behavior = 'RESTRICT' THEN
+    IF drop_behavior IS DISTINCT FROM 'CASCADE' THEN
         /* Check for SYSTEM VERSIONING */
         IF EXISTS (
             SELECT FROM periods.system_versioning AS sv
@@ -1438,6 +1446,12 @@ $function$;
 /* All that remains is SYSTEM_TIME */
 ALTER TABLE periods.periods
     ADD CONSTRAINT periods_period_name_check CHECK (period_name = 'system_time');
+
+/* pg_restore --jobs can load the rows of these tables in any order */
+ALTER TABLE periods.system_time_periods
+    DROP CONSTRAINT system_time_periods_table_name_period_name_fkey;
+ALTER TABLE periods.system_versioning
+    DROP CONSTRAINT system_versioning_table_name_period_name_fkey;
 
 REVOKE EXECUTE ON FUNCTION
     periods._add_system_time_period(oid, regclass, name, name, name, name, name, name, name, name[]),

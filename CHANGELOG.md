@@ -71,7 +71,12 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     those on the table exactly, also after `DROP OWNED`.
 
   - Restoring a dump of version 8.0.0 no longer fails at `GRANT` and `REVOKE`
-    commands.
+    commands.  `pg_restore --jobs` no longer loses the rows of the extension's
+    own tables, which don't have foreign keys anymore.
+
+  - The functions that change periods or SYSTEM VERSIONING fail with a
+    serialization error in a `REPEATABLE READ` or `SERIALIZABLE` transaction that
+    doesn't see the last such change of the same table.
 
   - DDL no longer waits for transactions that have altered an unrelated table
     with a period.  Previously, even `CREATE TEMP TABLE` waited, and two such

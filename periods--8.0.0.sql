@@ -16,6 +16,9 @@ CREATE TYPE periods.drop_behavior AS ENUM ('CASCADE', 'RESTRICT');
  * "__as_of" function), should be UNIQUE.  If Postgres already verifies
  * uniqueness, such as constraint names on a table, then we don't need to do it
  * also.
+ *
+ * The other tables refer to periods.periods, but without a foreign key, because
+ * pg_restore --jobs can load the rows of these tables in any order.
  */
 
 CREATE TABLE periods.periods (
@@ -46,7 +49,6 @@ CREATE TABLE periods.system_time_periods (
     excluded_column_names name[] NOT NULL DEFAULT '{}',
 
     PRIMARY KEY (table_name, period_name),
-    FOREIGN KEY (table_name, period_name) REFERENCES periods.periods,
 
     CHECK (period_name = 'system_time')
 );
@@ -77,8 +79,6 @@ CREATE TABLE periods.system_versioning (
     func_from_to text NOT NULL,
 
     PRIMARY KEY (table_name),
-
-    FOREIGN KEY (table_name, period_name) REFERENCES periods.periods,
 
     CHECK (period_name = 'system_time'),
 
@@ -161,6 +161,14 @@ $function$
 /* XXX: Is this the best way to do locking? */
 SELECT pg_catalog.pg_advisory_xact_lock('periods.periods'::regclass::oid::integer, table_name::oid::integer);
 SELECT periods._require_table_owner(caller, table_name);
+
+/*
+ * A REPEATABLE READ transaction doesn't see an operation that ended after its
+ * snapshot was taken, and could contradict it.  Each operation updates the row
+ * of the table, so that such a transaction fails here with a serialization
+ * error.
+ */
+UPDATE periods.periods AS p SET period_name = p.period_name WHERE p.table_name = $2;
 $function$;
 
 /*
@@ -1284,7 +1292,7 @@ BEGIN
         RETURN false;
     END IF;
 
-    IF drop_behavior = 'RESTRICT' THEN
+    IF drop_behavior IS DISTINCT FROM 'CASCADE' THEN
         /* Check for SYSTEM VERSIONING */
         IF EXISTS (
             SELECT FROM periods.system_versioning AS sv

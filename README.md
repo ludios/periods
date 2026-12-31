@@ -212,30 +212,30 @@ verify this.
 
 ## Restoring a dump
 
-Turn event triggers off while you restore a dump (`pg_upgrade` doesn’t
-need this). Do it as a superuser, into an empty database:
+Restore a dump into an empty database, as a superuser. A dump of a
+database with version 8.0.0 doesn’t need anything special.
+
+A dump of a database with an older version contains tables which version
+8.0.0 doesn’t have. First create the extension in the empty database
+with the version that the dumped database had, for example with
+`CREATE EXTENSION periods VERSION '7.0.0'`. Then restore the dump with
+event triggers turned off:
 
 ``` sh
 PGOPTIONS='-c event_triggers=off' pg_restore --exit-on-error -d DATABASE FILE
 PGOPTIONS='-c event_triggers=off' psql -X -v ON_ERROR_STOP=1 -d DATABASE -f FILE
 ```
 
-Otherwise, the event triggers of this extension reject `GRANT` and
-`REVOKE` statements, because the privileges of the history tables aren’t
-restored yet. The privileges of all objects in the database can be
-wrong then, not only those of tables with system versioning, and the
-owner of a history table can write to it.
+Otherwise, the event triggers of the older version reject `GRANT` and
+`REVOKE` statements, for all objects in the database.
 
-***Don’t use the `--jobs` (`-j`) option of `pg_restore`.*** It can load
-this extension’s own tables in the wrong order, which fails and loses
-their rows. If you use the restored database despite that error, the
-affected tables silently don’t keep their history.
+***Don’t use the `--jobs` (`-j`) option of `pg_restore` with such a
+dump.*** It can load the tables of the older version in the wrong order,
+which fails and loses their rows. If you use the restored database
+despite that error, the affected tables silently don’t keep their
+history.
 
-A dump of a database with an older version of this extension contains
-tables which version 8.0.0 doesn’t have. Before you restore it, create
-the extension in the empty database with the version that the dumped
-database had, for example with
-`CREATE EXTENSION periods VERSION '7.0.0'`. Afterwards, upgrade.
+Afterwards, upgrade.
 
 ## Upgrading from 7.0.0
 

@@ -28,7 +28,8 @@ REGRESS = install \
 		  upgrade
 
 # These need more than one session
-ISOLATION = unrelated_ddl
+ISOLATION = unrelated_ddl \
+			stale_snapshot
 
 PG_CONFIG = pg_config
 PGXS := $(shell $(PG_CONFIG) --pgxs)

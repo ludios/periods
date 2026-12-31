@@ -1,10 +1,5 @@
-/*
- * An alternative file for pre-v12 is necessary because LEAST() and GREATEST()
- * were not constant folded.  It was actually while writing this extension that
- * the lack of optimization was noticed, and subsequently fixed.
- *
- * https://www.postgresql.org/message-id/flat/c6e8504c-4c43-35fa-6c8f-3c0b80a912cc%402ndquadrant.com
- */
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
 
 /* Run tests as unprivileged user */
 SET ROLE TO periods_unprivileged_user;
@@ -95,6 +90,9 @@ UPDATE sysver SET val = 'world3';
 DELETE FROM sysver;
 COMMIT;
 SELECT val FROM sysver_with_history; --empty
+
+SELECT periods.drop_system_time_period('sysver'); -- fails
+SELECT periods.drop_system_time_period('sysver', drop_behavior => NULL); -- fails
 
 -- We can't drop the the table without first dropping SYSTEM VERSIONING because
 -- Postgres will complain about dependant objects (our view functions) before

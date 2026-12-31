@@ -14,7 +14,6 @@ The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-1
 
 ## Correctness
 
-- **`pg_restore -j` can lose the rows of `periods.system_time_periods` and `periods.system_versioning`** (also in 1.2). Both have a foreign key to `periods.periods`, and a parallel restore can load them first. After that, versioned tables silently don't keep their history. It failed in 2 of 3 runs with `-j8`. Dropping these foreign keys would fix it.
 - **ADD COLUMN on a versioned table succeeds, and the history silently lacks the column** (also in 1.2). The README's procedure avoids it. `add_system_versioning()` already has a query that compares the columns, which `health_checks()` could use too.
 - **A REPEATABLE READ transaction whose snapshot is older than `add_system_versioning()`**, but not older than `add_system_time_period()`, writes its changes without history (also in 1.2). If the snapshot is older than both, the write fails.
 - **Two versions of a row can be valid at the same time** (also in 1.2). If a transaction starts, then another one deletes a row and commits, and then the first one inserts a row with the same key, the new row starts (at the time of the first transaction) before the old one ends. An UPDATE or DELETE in that situation fails with `invalid row version`, but an INSERT has no old row to compare with.
