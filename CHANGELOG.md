@@ -96,6 +96,9 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - The start or end column of a period can no longer be dropped by an `ALTER
     TABLE` that adds a constraint with the same name as the period's.
 
+  - A table can no longer become a history table and get a period of its own if
+    two sessions do that at the same time.
+
   - A renamed infinity check of a period on `date` or `timestamp` columns is
     recognized.
 

@@ -29,7 +29,8 @@ REGRESS = install \
 
 # These need more than one session
 ISOLATION = unrelated_ddl \
-			stale_snapshot
+			stale_snapshot \
+			history_table_period
 
 PG_CONFIG = pg_config
 PGXS := $(shell $(PG_CONFIG) --pgxs)

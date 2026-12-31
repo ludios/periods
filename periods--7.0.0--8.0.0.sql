@@ -810,9 +810,10 @@ BEGIN
         /*
          * We are about to reassign this table to the base table's owner, so the
          * caller has to own it already.  Otherwise owning any table lets you
-         * take over any other table whose columns happen to line up.
+         * take over any other table whose columns happen to line up.  This also
+         * keeps another session from adding a period to it at the same time.
          */
-        PERFORM periods._require_table_owner(caller, history_table_id::regclass);
+        PERFORM periods._serialize(caller, history_table_id::regclass);
 
         IF history_kind <> 'r' THEN
             RAISE EXCEPTION 'history relation "%" must be a regular table', history_table_id::regclass;

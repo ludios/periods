@@ -1,0 +1,27 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_version s2_period s1_commit s2_commit
+step s1_version: SELECT periods.add_system_versioning('a');
+add_system_versioning
+---------------------
+                     
+(1 row)
+
+step s2_period: SELECT periods.add_system_time_period('a_history'); <waiting ...>
+step s1_commit: COMMIT;
+step s2_period: <... completed>
+ERROR:  history tables for SYSTEM VERSIONING cannot have periods
+step s2_commit: COMMIT;
+
+starting permutation: s2_period s1_version s2_commit s1_commit
+step s2_period: SELECT periods.add_system_time_period('a_history');
+add_system_time_period
+----------------------
+t                     
+(1 row)
+
+step s1_version: SELECT periods.add_system_versioning('a'); <waiting ...>
+step s2_commit: COMMIT;
+step s1_version: <... completed>
+ERROR:  history tables for SYSTEM VERSIONING cannot have periods
+step s1_commit: COMMIT;
