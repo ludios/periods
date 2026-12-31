@@ -25,6 +25,10 @@
 #include "utils/rel.h"
 #include "utils/timestamp.h"
 
+#if PG_VERSION_NUM < 180000
+#error "periods requires PostgreSQL 18 or later"
+#endif
+
 PG_MODULE_MAGIC;
 
 PGDLLEXPORT Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS);

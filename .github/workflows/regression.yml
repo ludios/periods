@@ -6,8 +6,8 @@ jobs:
     strategy:
       matrix:
         pg:
+          - 19
           - 18
-          - 17
 
     name: PostgreSQL ${{ matrix.pg }}
     runs-on: ubuntu-latest
