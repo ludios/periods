@@ -26,6 +26,9 @@ REGRESS = install \
 		  uninstall \
 		  upgrade
 
+# These need more than one session
+ISOLATION = unrelated_ddl
+
 PG_CONFIG = pg_config
 PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)

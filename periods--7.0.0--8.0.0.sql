@@ -714,109 +714,92 @@ $function$
 #variable_conflict use_variable
 DECLARE
     r record;
-    sql text;
 BEGIN
-    /*
-     * Anything that is stored by reg* type will auto-adjust, but anything we
-     * store by name will need to be updated after a rename. One way to do this
-     * is to recreate the constraints we have and pull new names out that way.
-     * If we are unable to do something like that, we must raise an exception.
-     */
-
     ---
     --- periods
     ---
 
-    /*
-     * Start and end columns of a period can be found by the bounds check
-     * constraint.
-     */
-    FOR sql IN
-        SELECT pg_catalog.format('UPDATE periods.periods SET start_column_name = %L, end_column_name = %L WHERE (table_name, period_name) = (%L::regclass, %L)',
-            sa.attname, ea.attname, p.table_name, p.period_name)
+    /* Find the start and end columns through the bounds check constraint */
+    FOR r IN
+        SELECT p.table_name, p.bounds_check_constraint
         FROM periods.periods AS p
-        JOIN pg_catalog.pg_constraint AS c ON (c.conrelid, c.conname) = (p.table_name, p.bounds_check_constraint)
-        JOIN pg_catalog.pg_attribute AS sa ON sa.attrelid = p.table_name AND sa.attnum = ANY (c.conkey)
-        JOIN pg_catalog.pg_attribute AS ea ON ea.attrelid = p.table_name AND ea.attnum = ANY (c.conkey)
-        WHERE (p.start_column_name, p.end_column_name) <> (sa.attname, ea.attname)
-          AND pg_catalog.pg_get_constraintdef(c.oid) = format('CHECK ((%I < %I))', sa.attname, ea.attname)
+        CROSS JOIN LATERAL unnest(ARRAY[p.start_column_name, p.end_column_name]) AS u (column_name)
+        WHERE NOT EXISTS (
+            SELECT FROM pg_catalog.pg_attribute AS a
+            WHERE (a.attrelid, a.attname) = (p.table_name, u.column_name))
     LOOP
-        EXECUTE sql;
+        UPDATE periods.periods AS p
+        SET start_column_name = sa.attname,
+            end_column_name = ea.attname
+        FROM pg_catalog.pg_constraint AS c
+        JOIN pg_catalog.pg_attribute AS sa ON sa.attrelid = c.conrelid AND sa.attnum = ANY (c.conkey)
+        JOIN pg_catalog.pg_attribute AS ea ON ea.attrelid = c.conrelid AND ea.attnum = ANY (c.conkey)
+        WHERE p.table_name = r.table_name
+          AND (c.conrelid, c.conname) = (r.table_name, r.bounds_check_constraint)
+          AND pg_catalog.pg_get_constraintdef(c.oid) = format('CHECK ((%I < %I))', sa.attname, ea.attname);
     END LOOP;
 
-    /*
-     * Inversely, the bounds check constraint can be retrieved via the start
-     * and end columns.
-     */
-    FOR sql IN
-        SELECT pg_catalog.format('UPDATE periods.periods SET bounds_check_constraint = %L WHERE (table_name, period_name) = (%L::regclass, %L)',
-            c.conname, p.table_name, p.period_name)
+    /* Conversely, find the bounds check constraint through the columns */
+    FOR r IN
+        SELECT p.table_name, format('CHECK ((%I < %I))', p.start_column_name, p.end_column_name) AS definition
         FROM periods.periods AS p
-        JOIN pg_catalog.pg_constraint AS c ON c.conrelid = p.table_name AND c.contype = 'c'
-        JOIN pg_catalog.pg_attribute AS sa ON sa.attrelid = p.table_name AND sa.attnum = ANY (c.conkey)
-        JOIN pg_catalog.pg_attribute AS ea ON ea.attrelid = p.table_name AND ea.attnum = ANY (c.conkey)
-        WHERE p.bounds_check_constraint <> c.conname
-          AND pg_catalog.pg_get_constraintdef(c.oid) = format('CHECK ((%I < %I))', sa.attname, ea.attname)
-          AND (p.start_column_name, p.end_column_name) = (sa.attname, ea.attname)
-          AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint AS _c WHERE (_c.conrelid, _c.conname) = (p.table_name, p.bounds_check_constraint))
+        WHERE NOT EXISTS (
+            SELECT FROM pg_catalog.pg_constraint AS c
+            WHERE (c.conrelid, c.conname) = (p.table_name, p.bounds_check_constraint))
     LOOP
-        EXECUTE sql;
+        UPDATE periods.periods AS p
+        SET bounds_check_constraint = c.conname
+        FROM pg_catalog.pg_constraint AS c
+        WHERE p.table_name = r.table_name
+          AND (c.conrelid, c.contype) = (r.table_name, 'c')
+          AND pg_catalog.pg_get_constraintdef(c.oid) = r.definition;
     END LOOP;
 
     ---
     --- system_time_periods
     ---
 
-    FOR sql IN
-        SELECT pg_catalog.format('UPDATE periods.system_time_periods SET infinity_check_constraint = %L WHERE table_name = %L::regclass',
-            c.conname, p.table_name)
+    /* The definition must be the one that add_system_time_period() uses */
+    FOR r IN
+        SELECT p.table_name, format('CHECK ((%I = ''infinity''::timestamp with time zone))', p.end_column_name) AS definition
         FROM periods.periods AS p
         JOIN periods.system_time_periods AS stp ON (stp.table_name, stp.period_name) = (p.table_name, p.period_name)
-        JOIN pg_catalog.pg_constraint AS c ON c.conrelid = p.table_name
-        JOIN pg_catalog.pg_attribute AS ea ON ea.attrelid = p.table_name
-        WHERE stp.infinity_check_constraint <> c.conname
-          AND pg_catalog.pg_get_constraintdef(c.oid) = format('CHECK ((%I = ''infinity''::%s))', ea.attname, format_type(ea.atttypid, ea.atttypmod))
-          AND p.end_column_name = ea.attname
-          AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint AS _c WHERE (_c.conrelid, _c.conname) = (stp.table_name, stp.infinity_check_constraint))
+        WHERE NOT EXISTS (
+            SELECT FROM pg_catalog.pg_constraint AS c
+            WHERE (c.conrelid, c.conname) = (stp.table_name, stp.infinity_check_constraint))
     LOOP
-        EXECUTE sql;
+        UPDATE periods.system_time_periods AS stp
+        SET infinity_check_constraint = c.conname
+        FROM pg_catalog.pg_constraint AS c
+        WHERE stp.table_name = r.table_name
+          AND (c.conrelid, c.contype) = (r.table_name, 'c')
+          AND pg_catalog.pg_get_constraintdef(c.oid) = r.definition;
     END LOOP;
 
-    FOR sql IN
-        SELECT pg_catalog.format('UPDATE periods.system_time_periods SET generated_always_trigger = %L WHERE table_name = %L::regclass',
-            t.tgname, stp.table_name)
-        FROM periods.system_time_periods AS stp
-        JOIN pg_catalog.pg_trigger AS t ON t.tgrelid = stp.table_name
-        WHERE t.tgname <> stp.generated_always_trigger
-          AND t.tgfoid = 'periods.generated_always_as_row_start_end()'::regprocedure
-          AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger AS _t WHERE (_t.tgrelid, _t.tgname) = (stp.table_name, stp.generated_always_trigger))
-    LOOP
-        EXECUTE sql;
-    END LOOP;
+    /* The triggers can be found through their functions */
+    UPDATE periods.system_time_periods AS stp
+    SET generated_always_trigger = t.tgname
+    FROM pg_catalog.pg_trigger AS t
+    WHERE (t.tgrelid, t.tgfoid) = (stp.table_name, 'periods.generated_always_as_row_start_end()'::regprocedure)
+      AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_trigger AS _t
+        WHERE (_t.tgrelid, _t.tgname) = (stp.table_name, stp.generated_always_trigger));
 
-    FOR sql IN
-        SELECT pg_catalog.format('UPDATE periods.system_time_periods SET write_history_trigger = %L WHERE table_name = %L::regclass',
-            t.tgname, stp.table_name)
-        FROM periods.system_time_periods AS stp
-        JOIN pg_catalog.pg_trigger AS t ON t.tgrelid = stp.table_name
-        WHERE t.tgname <> stp.write_history_trigger
-          AND t.tgfoid = 'periods.write_history()'::regprocedure
-          AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger AS _t WHERE (_t.tgrelid, _t.tgname) = (stp.table_name, stp.write_history_trigger))
-    LOOP
-        EXECUTE sql;
-    END LOOP;
+    UPDATE periods.system_time_periods AS stp
+    SET write_history_trigger = t.tgname
+    FROM pg_catalog.pg_trigger AS t
+    WHERE (t.tgrelid, t.tgfoid) = (stp.table_name, 'periods.write_history()'::regprocedure)
+      AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_trigger AS _t
+        WHERE (_t.tgrelid, _t.tgname) = (stp.table_name, stp.write_history_trigger));
 
-    FOR sql IN
-        SELECT pg_catalog.format('UPDATE periods.system_time_periods SET truncate_trigger = %L WHERE table_name = %L::regclass',
-            t.tgname, stp.table_name)
-        FROM periods.system_time_periods AS stp
-        JOIN pg_catalog.pg_trigger AS t ON t.tgrelid = stp.table_name
-        WHERE t.tgname <> stp.truncate_trigger
-          AND t.tgfoid = 'periods.truncate_system_versioning()'::regprocedure
-          AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger AS _t WHERE (_t.tgrelid, _t.tgname) = (stp.table_name, stp.truncate_trigger))
-    LOOP
-        EXECUTE sql;
-    END LOOP;
+    UPDATE periods.system_time_periods AS stp
+    SET truncate_trigger = t.tgname
+    FROM pg_catalog.pg_trigger AS t
+    WHERE (t.tgrelid, t.tgfoid) = (stp.table_name, 'periods.truncate_system_versioning()'::regprocedure)
+      AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_trigger AS _t
+        WHERE (_t.tgrelid, _t.tgname) = (stp.table_name, stp.truncate_trigger));
 
     /*
      * We can't reliably find out what a column was renamed to, so just error
@@ -833,12 +816,6 @@ BEGIN
         RAISE EXCEPTION 'cannot drop or rename column "%" on table "%" because it is excluded from SYSTEM VERSIONING',
             r.column_name, r.table_name;
     END LOOP;
-
-    ---
-    --- system_versioning
-    ---
-
-    /* Nothing to do here */
 END;
 $function$;
 

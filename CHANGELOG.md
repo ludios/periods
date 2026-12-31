@@ -36,6 +36,15 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - `add_system_time_period()` rejects a table that is the history table of
     another one, as `add_period()` did.
 
+### Fixed
+
+  - DDL no longer waits for transactions that have altered an unrelated table
+    with a period.  Previously, even `CREATE TEMP TABLE` waited, and two such
+    transactions could deadlock.
+
+  - Renaming the infinity check of a period on `date` or `timestamp` columns no
+    longer makes every later `DROP` in the database fail.
+
 ## [7.0.0] – 2026-08-30
 
 New extension SQL version 7.0.0; existing 1.2 installations get the fixes with

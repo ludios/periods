@@ -1,0 +1,17 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_alter s2_create s2_grant s2_drop s2_commit s1_commit
+step s1_alter: ALTER TABLE a ALTER id SET DEFAULT 1;
+step s2_create: CREATE TEMP TABLE t (id integer);
+step s2_grant: GRANT SELECT ON b TO PUBLIC;
+step s2_drop: DROP TABLE t;
+step s2_commit: COMMIT;
+step s1_commit: COMMIT;
+
+starting permutation: s1_alter s2_alter s1_create s2_create s1_commit s2_commit
+step s1_alter: ALTER TABLE a ALTER id SET DEFAULT 1;
+step s2_alter: ALTER TABLE b ALTER id SET DEFAULT 1;
+step s1_create: CREATE TEMP TABLE t (id integer);
+step s2_create: CREATE TEMP TABLE t (id integer);
+step s1_commit: COMMIT;
+step s2_commit: COMMIT;

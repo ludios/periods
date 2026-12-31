@@ -41,3 +41,10 @@ ALTER FUNCTION rename_test__from_to(timestamp with time zone, timestamp with tim
 SELECT periods.drop_system_versioning('rename_test', purge => true);
 
 DROP TABLE rename_test;
+
+/* The infinity check compares with a timestamp with time zone, whatever the type of the period */
+CREATE TABLE rename_date (id integer, s date, e date);
+SELECT periods.add_system_time_period('rename_date', 's', 'e');
+ALTER TABLE rename_date RENAME CONSTRAINT rename_date_e_infinity_check TO inf_check;
+SELECT table_name, infinity_check_constraint FROM periods.system_time_periods;
+DROP TABLE rename_date;
