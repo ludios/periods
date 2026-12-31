@@ -263,8 +263,10 @@ AS 'MODULE_PATHNAME', 'in_extension_script';
  * The history objects of a table are the history table, the view and the
  * functions that add_system_versioning() made for it.  Whoever has been granted
  * SELECT on the table must have been granted SELECT on the history table and
- * the view, and EXECUTE on the functions.  Nobody may have been granted anything
- * else, not even their owner.
+ * the view, and EXECUTE on the functions.  Whoever has been granted SELECT on a
+ * column of the table must have been granted that on the same column of the
+ * history table and the view.  Nobody may have been granted anything else, not
+ * even their owner.
  *
  * This looks at the access control lists, and doesn't ask what a role may do.
  * A superuser or a member of another role may do more than was granted to it.
@@ -276,7 +278,7 @@ AS 'MODULE_PATHNAME', 'in_extension_script';
  * object_type,
  * object_name:  the history object, as TABLE or FUNCTION.
  * privilege:    what the history object has too much or lacks, in the syntax of
- *               GRANT and REVOKE.
+ *               GRANT and REVOKE, such as "SELECT (id)" for a column.
  * grantee:      the role, quoted for use in SQL.
  * is_granted:   whether the history object has it, but shouldn't (true), or
  *               the other way round (false).
@@ -315,11 +317,31 @@ wanted (object_id, privilege, grantee) AS (
     JOIN pg_catalog.pg_class AS c ON c.oid = o.table_name
     CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
     WHERE acl.privilege_type = 'SELECT'
+
+    UNION ALL
+
+    SELECT a.attrelid, format('SELECT (%I)', a.attname), acl.grantee
+    FROM objects AS o
+    JOIN pg_catalog.pg_attribute AS ta ON ta.attrelid = o.table_name
+    JOIN pg_catalog.pg_attribute AS a ON (a.attrelid, a.attname) = (o.object_id, ta.attname)
+    CROSS JOIN LATERAL aclexplode(ta.attacl) AS acl
+    WHERE o.object_type = 'TABLE'
+      AND NOT a.attisdropped
+      AND acl.privilege_type = 'SELECT'
 ),
 actual (object_id, privilege, grantee) AS (
     SELECT o.object_id, u.privilege, acl.grantee
     FROM objects AS o
-    CROSS JOIN LATERAL aclexplode(o.acl) AS acl
+    CROSS JOIN LATERAL (
+        SELECT e.privilege_type, e.grantee, e.is_grantable
+        FROM aclexplode(o.acl) AS e
+        UNION ALL
+        SELECT format('%s (%I)', e.privilege_type, a.attname), e.grantee, e.is_grantable
+        FROM pg_catalog.pg_attribute AS a
+        CROSS JOIN LATERAL aclexplode(a.attacl) AS e
+        WHERE (o.object_type, o.object_id) = ('TABLE', a.attrelid)
+          AND NOT a.attisdropped
+        ) AS acl
     CROSS JOIN LATERAL (
         VALUES (acl.privilege_type, true),
                ('GRANT OPTION FOR ' || acl.privilege_type, acl.is_grantable)
@@ -1718,17 +1740,17 @@ BEGIN
 
     /* Reject GRANT and REVOKE commands that name a history object and disagree with its table */
     FOR r IN
-        SELECT wp.*, wp.privilege = CASE wp.object_type WHEN 'TABLE' THEN 'SELECT' ELSE 'EXECUTE' END AS is_read_privilege
+        SELECT wp.*, replace(wp.privilege, 'EXECUTE', 'SELECT') AS table_privilege
         FROM pg_catalog.pg_event_trigger_ddl_commands() AS ddl
         JOIN periods._wrong_privileges() AS wp ON wp.object_id = ANY (periods._grant_targets(ddl.command))
         ORDER BY wp.object_name, wp.privilege, wp.grantee
     LOOP
         IF NOT r.is_granted THEN
-            RAISE EXCEPTION 'cannot revoke % directly from "%", revoke SELECT from "%" instead',
-                r.privilege, r.object_name, r.table_name;
-        ELSIF r.is_read_privilege THEN
-            RAISE EXCEPTION 'cannot grant % directly to "%"; grant SELECT to "%" instead',
-                r.privilege, r.object_name, r.table_name;
+            RAISE EXCEPTION 'cannot revoke % directly from "%", revoke % from "%" instead',
+                r.privilege, r.object_name, r.table_privilege, r.table_name;
+        ELSIF starts_with(r.table_privilege, 'SELECT') THEN
+            RAISE EXCEPTION 'cannot grant % directly to "%"; grant % to "%" instead',
+                r.privilege, r.object_name, r.table_privilege, r.table_name;
         ELSE
             RAISE EXCEPTION 'cannot grant % to "%"; history objects are read-only',
                 replace(r.privilege, 'GRANT OPTION FOR', 'the grant option for'), r.object_name;

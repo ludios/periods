@@ -191,9 +191,14 @@ CREATE FUNCTION show_readers(OUT object_name name, OUT readers text)
  RETURNS SETOF record
  LANGUAGE sql
 AS $$
-    SELECT o.name, string_agg(CASE acl.grantee WHEN 0 THEN 'PUBLIC' ELSE acl.grantee::regrole::text END || ' ' || acl.privilege_type, ', ' ORDER BY acl.grantee::regrole::text)
+    SELECT o.name, string_agg(CASE acl.grantee WHEN 0 THEN 'PUBLIC' ELSE acl.grantee::regrole::text END || ' ' || acl.privilege_type, ', ' ORDER BY acl.grantee::regrole::text, acl.privilege_type)
     FROM (
         SELECT c.relname, c.relacl FROM pg_class AS c WHERE c.oid IN ('readers'::regclass, 'readers_history'::regclass, 'readers_with_history'::regclass)
+        UNION ALL
+        SELECT format('%s (%s)', c.relname, a.attname), a.attacl
+        FROM pg_class AS c
+        JOIN pg_attribute AS a ON a.attrelid = c.oid
+        WHERE c.oid IN ('readers'::regclass, 'readers_history'::regclass, 'readers_with_history'::regclass)
         UNION ALL
         SELECT p.proname, p.proacl FROM pg_proc AS p WHERE p.oid = 'readers__as_of'::regproc
     ) AS o (name, acl)
@@ -226,9 +231,23 @@ SELECT * FROM show_readers();
 REVOKE SELECT ON TABLE readers FROM periods_acl_1 CASCADE;
 SELECT * FROM show_readers();
 
+-- A role that may read only one of the columns
+GRANT SELECT (value) ON TABLE readers TO periods_acl_2;
+SELECT * FROM show_readers();
+SET ROLE TO periods_acl_2;
+SELECT value FROM readers_with_history;
+SELECT value, system_time_start FROM readers_with_history; -- fail
+RESET ROLE;
+GRANT SELECT (system_time_start) ON TABLE readers_history TO periods_acl_2; -- fail
+GRANT UPDATE (value) ON TABLE readers_history TO periods_acl_2; -- fail
+REVOKE SELECT (value) ON TABLE readers_with_history FROM periods_acl_2; -- fail
+REVOKE SELECT (value) ON TABLE readers FROM periods_acl_2;
+SELECT * FROM show_readers();
+
 -- Differences that arose without event triggers don't matter to a command on another table, which removes them
 SET event_triggers TO off;
 GRANT INSERT, SELECT ON TABLE readers_history TO periods_acl_1;
+GRANT INSERT (value), SELECT (value) ON TABLE readers_history TO periods_acl_1;
 REVOKE EXECUTE ON FUNCTION readers__as_of(timestamp with time zone) FROM "periods acl, 4";
 RESET event_triggers;
 SELECT * FROM show_readers();

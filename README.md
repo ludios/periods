@@ -172,9 +172,11 @@ SELECT * FROM t__between_symmetric('...', '...');
 
 ## Access control
 
-The history table as well as the helper functions all follow the
+The history table, the view and the helper functions all follow the
 ownership and access privileges of the base table. It is not possible to
-change the privileges independently. The history data is also read-only.
+change the privileges independently. A role that may read only some
+columns of the table may read the same columns of the history table and
+the view, but can’t use the functions. The history data is also read-only.
 In order to trim old data, `SYSTEM VERSIONING` must be suspended.
 
 ``` sql

@@ -83,6 +83,13 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     through another role.  The privileges on the history objects now follow
     those on the table exactly, also after `DROP OWNED`.
 
+  - Privileges on single columns count, too.  Whoever may read only some columns
+    of a table with SYSTEM VERSIONING may read the same columns of its history
+    table and view.  Previously, such a role couldn't read the history, but the
+    history table accepted a `GRANT UPDATE` on a column.  The upgrade revokes
+    each privilege on a column of a history table or view that the role doesn't
+    have on the column of the table.
+
   - Restoring a dump of version 8.0.0 no longer fails at `GRANT` and `REVOKE`
     commands.  `pg_restore --jobs` no longer loses the rows of the extension's
     own tables, which don't have foreign keys anymore.
