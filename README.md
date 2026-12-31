@@ -142,7 +142,10 @@ SELECT periods.add_system_versioning('example');
 This instructs the system to keep a record of all changes in the table.
 We use a separate history table for this. You can create the history
 table yourself and instruct the extension to use it if you want to do
-things like choose its storage parameters. It must be a regular table
+things like choose its storage parameters. If its name isn’t the
+table’s name plus `_history`, pass the name as `history_table_name` in
+*each* call of `add_system_versioning()` for this table. Otherwise the
+extension creates a new, empty history table. It must be a regular table
 (not a partitioned one) with the same columns. Its row-level triggers
 fire for each row that the extension adds, and run as its owner (unless
 their function is `SECURITY DEFINER`). Its rules and its statement-level `INSERT` triggers don’t apply.
@@ -215,10 +218,17 @@ nobody needs that anymore, also run
 
 The SQL Standard does not say much about what should happen to a table
 with system versioning when the table is altered. While system
-versioning is active, this extension rejects commands that drop an
-object which it needs, that change the columns of the table or its
-history table, or that disable one of its triggers on the table. The way
-to make such changes is:
+versioning is active, this extension rejects a command that
+
+  - drops an object which it needs,
+  - makes the columns of the table differ from those of its history table
+    in name, type, type modifier (such as the length of a `varchar`) or
+    collation. Their defaults and `NOT NULL` constraints may differ.
+  - disables or replaces one of the three triggers that it created on the
+    table. `ENABLE REPLICA TRIGGER` counts as disabling, because the
+    trigger then doesn’t fire in normal sessions.
+
+The way to make such changes is:
 
 ``` sql
 BEGIN;
@@ -229,9 +239,23 @@ SELECT periods.add_system_versioning('t');
 COMMIT;
 ```
 
+Do all of it in one transaction. Otherwise, the history lacks what other
+sessions change between two steps.
+
 It is up to you to make sure you alter the history table in a way that
 is compatible with the main table. Re-activating system versioning will
 verify this.
+
+`drop_system_versioning()` drops the view and the functions that query
+the past. If other objects depend on them, such as your own views, it
+fails unless you pass `'CASCADE'` as its second argument. That drops
+those objects too, and you have to create them again.
+
+The triggers, constraints and columns that the `SYSTEM_TIME` period
+needs stay protected after `drop_system_versioning()`. To drop one of
+them, also call `drop_system_time_period()`. Before you drop or rename an
+excluded column, call `set_system_time_period_excluded_columns()` with a
+list that doesn’t contain it.
 
 ## Restoring a dump
 
@@ -245,8 +269,11 @@ and `row_security`, which `pg_dump` and `pg_restore` both turn off. As
 long as both are off in a session, changes to the owner, the privileges
 and the row-level security of a table don’t reach its history objects,
 and `GRANT` on these isn’t checked. The next DDL command in any other
-session corrects that. So don’t make such changes in a session that has
-just run a dump, or in a script that begins with those settings.
+session corrects that. The extension also doesn’t check then whether a
+command changes the columns or disables the triggers of a table with
+system versioning, and nothing corrects or reports that later. So don’t
+make such changes in a session that has just run a dump, or in a script
+that begins with those settings.
 
 A dump of a database with an older version contains tables which version
 8.0.0 doesn’t have. First create the extension in the empty database
@@ -290,13 +317,25 @@ turns that on for its history table, and warns about it. From then on,
 only roles that bypass row-level security can read historical rows,
 until you create policies on the history table, as described above.
 
-Version 7.0.0 allowed you to add a column to a table with system
-versioning, and to disable the triggers that write its history. After
-that, the history is incomplete. The upgrade warns about each such
-table. From then on, `ALTER TABLE` fails for that table until you
-correct the problem as described above: suspend system versioning, add
-the missing columns to the history table or enable the triggers, and
-resume it.
+Version 7.0.0 allowed you to change the columns of a table with system
+versioning without those of its history table, and to disable the
+triggers that write its history. The upgrade warns about each such
+table. Its history may be incomplete, or `UPDATE` and `DELETE` may fail.
+From then on, a command such as `ALTER TABLE` or `COMMENT` fails for that
+table or its history table, unless it corrects everything that the
+upgrade warned about. To correct that, suspend system versioning as
+described above, and before you resume it:
+
+  - Make the columns of the history table the same as those of the table.
+    If a column of the table was renamed, rename it in the history table
+    too. A new column there wouldn’t contain the old values.
+  - Enable the triggers. If one doesn’t exist, call
+    `drop_system_time_period()`, and then `add_system_time_period()` with
+    the arguments that you originally used.
+
+This doesn’t bring back what the history lacks: the changes that were
+made without the triggers, and the old values of a column that only the
+table had.
 
 Version 8.0.0 removed application time. The upgrade fails, and changes
 nothing, if the database still has an application-time period, a unique

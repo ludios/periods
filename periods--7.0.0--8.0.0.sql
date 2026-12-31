@@ -1151,7 +1151,7 @@ BEGIN
         RETURN false;
     END IF;
 
-    /* SYSTEM VERSIONING needs the period, so it must go first */
+    /* SYSTEM VERSIONING needs the period, so end SYSTEM VERSIONING first */
     IF EXISTS (
         SELECT FROM periods.system_versioning AS sv
         WHERE (sv.table_name, sv.period_name) = (table_name, period_name))

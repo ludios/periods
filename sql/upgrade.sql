@@ -83,7 +83,7 @@ SELECT periods.add_system_versioning('upg');
 INSERT INTO upg (id, val) VALUES (1, 'before');
 UPDATE upg SET val = 'before, updated';
 
-/* 7.0.0 allowed this, although the history lacks the column and later changes */
+/* 7.0.0 allowed this, although the history lacks the column, and all changes after that */
 CREATE TABLE upg_incomplete (id integer PRIMARY KEY);
 SELECT periods.add_system_time_period('upg_incomplete');
 SELECT periods.add_system_versioning('upg_incomplete');

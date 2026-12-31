@@ -40,18 +40,23 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     whose name starts with `_`.
 
   - A command fails if it makes the columns of a table with SYSTEM VERSIONING
-    differ from those of its history table, for example `ALTER TABLE … ADD
-    COLUMN`.  Previously, the history silently lacked an added column.  Call
-    `drop_system_versioning()` first, alter both tables, and then call
+    differ from those of its history table in name, type, type modifier or
+    collation, for example `ALTER TABLE … ADD COLUMN`.  Previously, the history
+    silently lacked an added column, and after a rename, `UPDATE` and `DELETE`
+    failed if they had to write history.  In one transaction, call
+    `drop_system_versioning()`, alter both tables, and call
     `add_system_versioning()`.
 
-  - A command fails if it disables one of the extension's triggers on a table
-    with SYSTEM VERSIONING, for example `ALTER TABLE … DISABLE TRIGGER ALL`.
-    Previously, the history silently lacked the changes made after that.
+  - A command fails if it disables or replaces one of the extension's triggers on
+    a table with SYSTEM VERSIONING, for example `ALTER TABLE … DISABLE TRIGGER
+    ALL`.  Previously, that could silently end the recording of history.
 
     The upgrade warns about each table that has one of these two problems
-    already.  `ALTER TABLE` fails for such a table until the problem is
-    corrected.
+    already.  After that, commands such as `ALTER TABLE` fail for such a table
+    unless they correct all of its problems.
+
+  - `add_system_versioning()` waits for open transactions that have written to the
+    table, and other sessions can't write to it until the transaction ends.
 
   - Rules and statement-level `INSERT` triggers on a history table no longer
     apply when an `UPDATE` or `DELETE` writes to it.  Row-level triggers do.
