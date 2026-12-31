@@ -1462,16 +1462,7 @@ BEGIN
         RETURN;
     END IF;
 
-    /*
-     * Wait for the end of an extension's script, too.  PostgreSQL takes the
-     * privileges which are granted in there for a part of the extension, and
-     * pg_dump then leaves them out.
-     */
-    IF periods._in_extension_script() THEN
-        RETURN;
-    END IF;
-
-    /* We couldn't change anything in a read-only transaction, which can run REINDEX */
+    /* We can't change anything in a read-only transaction, which can run REINDEX */
     IF current_setting('transaction_read_only')::boolean THEN
         RETURN;
     END IF;
@@ -1504,6 +1495,15 @@ BEGIN
         RAISE EXCEPTION '%', problem
             USING HINT = 'In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().';
     END LOOP;
+
+    /*
+     * Leave the history objects alone until the end of an extension's script.
+     * PostgreSQL takes the privileges which are granted in there for a part of
+     * the extension, and pg_dump then leaves them out.
+     */
+    IF periods._in_extension_script() THEN
+        RETURN;
+    END IF;
 
     /* Reject GRANT and REVOKE commands that name a history object and disagree with its table */
     FOR r IN
