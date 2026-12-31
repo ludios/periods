@@ -100,6 +100,10 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     commands.  `pg_restore --jobs` no longer loses the rows of the extension's
     own tables, which don't have foreign keys anymore.
 
+  - A `REPEATABLE READ` or `SERIALIZABLE` transaction that began before a table
+    got SYSTEM VERSIONING, and changes its rows after that, writes history.
+    Previously, the old rows were lost.
+
   - The functions that change periods or SYSTEM VERSIONING fail with a
     serialization error in a `REPEATABLE READ` or `SERIALIZABLE` transaction that
     doesn't see the last such change of the same table.

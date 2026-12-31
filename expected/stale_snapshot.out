@@ -70,3 +70,25 @@ table_name
 ----------
 (0 rows)
 
+
+starting permutation: s1_snapshot s2_version s1_update s1_commit s3_history
+step s1_snapshot: SELECT count(*) FROM periods.system_versioning;
+count
+-----
+    0
+(1 row)
+
+step s2_version: SELECT periods.add_system_versioning('a');
+add_system_versioning
+---------------------
+                     
+(1 row)
+
+step s1_update: UPDATE a SET id = 2;
+step s1_commit: COMMIT;
+step s3_history: SELECT id FROM a_history;
+id
+--
+ 1
+(1 row)
+

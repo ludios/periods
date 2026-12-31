@@ -31,6 +31,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
+#include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
 #include "utils/usercontext.h"
@@ -361,8 +362,15 @@ static Oid GetHistoryTable(Relation rel) {
 		}
 	}
 
+	/*
+	 * SYSTEM VERSIONING can be newer than the snapshot of a REPEATABLE READ
+	 * transaction.  The transaction must write history nevertheless, so look at
+	 * the latest state, as PostgreSQL does in its own catalogs.
+	 */
 	values[0] = ObjectIdGetDatum(rel->rd_id);
-	ret = SPI_execute_plan(qplan, values, NULL, true, 0);
+	ret = SPI_execute_snapshot(qplan, values, NULL,
+	                           IsolationUsesXactSnapshot() ? GetLatestSnapshot() : InvalidSnapshot,
+	                           InvalidSnapshot, true, false, 0);
 	if (ret != SPI_OK_SELECT) {
 		elog(ERROR, "SPI_execute returned %s", SPI_result_code_string(ret));
 	}
