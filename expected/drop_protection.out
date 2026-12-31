@@ -45,6 +45,8 @@ ALTER TABLE dp DROP CONSTRAINT dp_system_time_check, DROP CONSTRAINT dp_system_t
 RESET event_triggers;
 SET ROLE TO periods_unprivileged_user;
 DROP TABLE dp_other;
+ALTER TABLE dp RENAME COLUMN system_time_start TO other_name; -- fails, because we find a renamed column through the constraint
+ERROR:  cannot rename column "system_time_start" on table "public.dp" because the constraint "dp_system_time_check" of its SYSTEM_TIME period is missing
 SELECT periods.drop_system_time_period('dp', purge => true);
 NOTICE:  constraint "dp_system_time_end_infinity_check" of relation "dp" does not exist, skipping
 NOTICE:  constraint "dp_system_time_check" of relation "dp" does not exist, skipping

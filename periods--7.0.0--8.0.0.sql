@@ -1244,8 +1244,9 @@ BEGIN
 
     /* Find the start and end columns through the bounds check constraint */
     FOR r IN
-        SELECT p.table_name, p.bounds_check_constraint
+        SELECT p.table_name, u.column_name, p.bounds_check_constraint
         FROM periods.periods AS p
+        JOIN pg_catalog.pg_class AS c ON c.oid = p.table_name
         CROSS JOIN LATERAL unnest(ARRAY[p.start_column_name, p.end_column_name]) AS u (column_name)
         WHERE NOT EXISTS (
             SELECT FROM pg_catalog.pg_attribute AS a
@@ -1260,6 +1261,11 @@ BEGIN
         WHERE p.table_name = r.table_name
           AND (c.conrelid, c.conname) = (r.table_name, r.bounds_check_constraint)
           AND pg_catalog.pg_get_constraintdef(c.oid) = format('CHECK ((%I < %I))', sa.attname, ea.attname);
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'cannot rename column "%" on table "%" because the constraint "%" of its SYSTEM_TIME period is missing',
+                r.column_name, r.table_name, r.bounds_check_constraint;
+        END IF;
     END LOOP;
 
     /* Conversely, find the bounds check constraint through the columns */

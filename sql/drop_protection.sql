@@ -37,6 +37,7 @@ ALTER TABLE dp DROP CONSTRAINT dp_system_time_check, DROP CONSTRAINT dp_system_t
 RESET event_triggers;
 SET ROLE TO periods_unprivileged_user;
 DROP TABLE dp_other;
+ALTER TABLE dp RENAME COLUMN system_time_start TO other_name; -- fails, because we find a renamed column through the constraint
 SELECT periods.drop_system_time_period('dp', purge => true);
 SELECT periods.add_system_time_period('dp', excluded_column_names => ARRAY['x']);
 

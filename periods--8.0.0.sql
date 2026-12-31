@@ -1533,9 +1533,10 @@ $function$;
  * an object with the right definition.
  *
  * pg_get_constraintdef() waits if another transaction has altered the table.  So
- * call it only for a table with a name that is gone, which this session has
- * locked already.  Any DDL command in the database runs this function, and must
- * not wait for transactions that work on unrelated tables.
+ * call it only for a table with a name that is gone.  Normally, this session has
+ * just renamed something there, and has locked the table already.  Any DDL
+ * command in the database runs this function, and must not wait for transactions
+ * that work on unrelated tables.
  */
 CREATE FUNCTION periods.rename_following()
  RETURNS event_trigger
@@ -1559,8 +1560,9 @@ BEGIN
 
     /* Find the start and end columns through the bounds check constraint */
     FOR r IN
-        SELECT p.table_name, p.bounds_check_constraint
+        SELECT p.table_name, u.column_name, p.bounds_check_constraint
         FROM periods.periods AS p
+        JOIN pg_catalog.pg_class AS c ON c.oid = p.table_name
         CROSS JOIN LATERAL unnest(ARRAY[p.start_column_name, p.end_column_name]) AS u (column_name)
         WHERE NOT EXISTS (
             SELECT FROM pg_catalog.pg_attribute AS a
@@ -1575,6 +1577,11 @@ BEGIN
         WHERE p.table_name = r.table_name
           AND (c.conrelid, c.conname) = (r.table_name, r.bounds_check_constraint)
           AND pg_catalog.pg_get_constraintdef(c.oid) = format('CHECK ((%I < %I))', sa.attname, ea.attname);
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'cannot rename column "%" on table "%" because the constraint "%" of its SYSTEM_TIME period is missing',
+                r.column_name, r.table_name, r.bounds_check_constraint;
+        END IF;
     END LOOP;
 
     /* Conversely, find the bounds check constraint through the columns */

@@ -118,6 +118,10 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     missing that another command dropped.  Previously, that made every `DROP` in
     the database fail, and the period couldn't be removed either.
 
+  - Renaming the start or end column of a period fails if the period's `start <
+    end` constraint is missing.  Previously, the rename succeeded, and after that
+    every write to the table failed.
+
   - The start or end column of a period can no longer be dropped by an `ALTER
     TABLE` that adds a constraint with the same name as the period's.
 
