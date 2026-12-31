@@ -63,12 +63,13 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     VERSIONING of any table.  Conversely, a `SECURITY DEFINER` function that
     belongs to the owner of a table may now call them for that table.
 
-  - If a table has row-level security, its history table and its view have it
-    too.  Previously, a role that could see only some rows of the table could
-    read all of them, old and current, through the view, and all old ones in the
-    history table.  The history table needs policies of its own: until it has
-    some, only its owner sees its rows.  The upgrade warns about each table that
-    this affects.
+  - If a table has row-level security, its history table has it too, and the view
+    applies the policies of both tables to the role that uses it.  Previously, a
+    role that could see only some rows of the table could read all of them, old
+    and current, through the view, and all old ones in the history table.  The
+    history table needs policies of its own: until it has some, only roles that
+    bypass row-level security see its rows.  The upgrade warns about each history
+    table for which it turns row-level security on.
 
   - `GRANT` and `REVOKE` on a table with SYSTEM VERSIONING treat the name of a
     role as a name.  Previously, they pasted it into a command that ran with the

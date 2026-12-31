@@ -863,6 +863,25 @@ SELECT id FROM no_rls_ids;
 
 RESET ROLE;
 DROP VIEW no_rls_ids;
+-- Row-level security of the history table alone applies in the view and the functions, too
+GRANT SELECT ON TABLE no_rls TO periods_acl_1;
+INSERT INTO no_rls VALUES (1);
+UPDATE no_rls SET id = 2;
+ALTER TABLE no_rls_history ENABLE ROW LEVEL SECURITY;
+SET ROLE TO periods_acl_1;
+SELECT id FROM no_rls_with_history;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM no_rls__between('-infinity', 'infinity');
+ id 
+----
+  2
+(1 row)
+
+RESET ROLE;
 SELECT periods.drop_system_versioning('no_rls', drop_behavior => 'CASCADE', purge => true);
  drop_system_versioning 
 ------------------------

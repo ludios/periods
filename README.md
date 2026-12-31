@@ -193,8 +193,9 @@ resumed.
 
 If the table has row-level security, the history table gets it too. The
 policies of the table don’t apply to the history table, though. Until
-you create policies on it, only its owner and roles that bypass
-row-level security can read historical rows:
+you create policies on it, only roles that bypass row-level security can
+read historical rows. Those are superusers, roles with `BYPASSRLS` and,
+unless the table has `FORCE ROW LEVEL SECURITY`, its owner.
 
 ``` sql
 CREATE POLICY own_rows ON t         USING (owner = current_user);
@@ -204,6 +205,11 @@ CREATE POLICY own_rows ON t_history USING (owner = current_user);
 The view and the functions that query the past apply both to the role
 that uses them. That role needs the `SELECT` privilege on the table,
 even if it uses them through a view that belongs to another role.
+
+If you turn row-level security off for the table, it stays on for the
+history table, and keeps hiding historical rows without an error. If
+nobody needs that anymore, also run
+`ALTER TABLE t_history DISABLE ROW LEVEL SECURITY`.
 
 ## Altering a table with system versioning
 
@@ -270,8 +276,8 @@ it fails.
 
 If a table with system versioning has row-level security, the upgrade
 turns that on for its history table, and warns about it. From then on,
-other roles can’t read historical rows until you create policies on the
-history table, as described above.
+only roles that bypass row-level security can read historical rows,
+until you create policies on the history table, as described above.
 
 Version 8.0.0 removed application time. The upgrade fails, and changes
 nothing, if the database still has an application-time period, a unique

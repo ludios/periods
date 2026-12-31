@@ -362,9 +362,9 @@ JOIN objects AS o USING (object_id);
 $function$;
 
 /*
- * Give the history objects of all tables the owners of those tables, the
- * privileges that _wrong_privileges() describes, and row-level security if the
- * table has it.
+ * Give the history objects of all tables the owners of those tables and the
+ * privileges that _wrong_privileges() describes.  Also give the history table
+ * row-level security if the table has it, and make the view apply it.
  *
  * This doesn't fire event triggers, because our own would reject these GRANT
  * and REVOKE commands.
@@ -429,7 +429,8 @@ BEGIN
     /*
      * If the table has row-level security, the history table must have it too.
      * It needs its own policies, because those of the table can mention the
-     * table by name.  Until it has some, only its owner sees its rows.  Don't
+     * table by name.  Until it has some, only roles that bypass row-level
+     * security see its rows, which includes its owner unless it is forced.  Don't
      * turn it off if the table doesn't have it: that would show rows which a
      * policy of the history table hides.
      */
@@ -452,15 +453,16 @@ BEGIN
 
     /*
      * The view must apply the policies to whoever uses it, instead of to its
-     * owner.  Leave the views of other tables alone, because this also makes a
-     * view that is built on them ask for the privileges of its user.
+     * owner.  By now, the history table has row-level security if the table does.
+     * Leave the other views alone, because this also makes a view that is built
+     * on them ask for the privileges of its user.
      */
     FOR cmd IN
         SELECT format('ALTER VIEW %s SET (security_invoker = true)', sv.view_name)
         FROM periods.system_versioning AS sv
-        JOIN pg_catalog.pg_class AS t ON t.oid = sv.table_name
+        JOIN pg_catalog.pg_class AS ht ON ht.oid = sv.history_table_name
         JOIN pg_catalog.pg_class AS v ON v.oid = sv.view_name
-        WHERE t.relrowsecurity
+        WHERE ht.relrowsecurity
           AND NOT EXISTS (
             SELECT FROM pg_catalog.pg_options_to_table(v.reloptions) AS o
             WHERE o.option_name = 'security_invoker' AND o.option_value::boolean)
@@ -1655,8 +1657,8 @@ $function$;
 
 /*
  * Event trigger on ddl_command_end: raise an error if a command broke something
- * that periods or SYSTEM VERSIONING rely on, and give the history objects the
- * owner and the SELECT privileges of their tables.
+ * that periods or SYSTEM VERSIONING rely on, and make the history objects follow
+ * the owner, the SELECT privileges and the row-level security of their tables.
  */
 CREATE FUNCTION periods.health_checks()
  RETURNS event_trigger
