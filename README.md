@@ -260,6 +260,12 @@ ALTER EXTENSION periods UPDATE;
 If the database has a version older than 7.0.0, first run
 `ALTER EXTENSION periods UPDATE TO '7.0.0'`.
 
+The upgrade itself takes a fraction of a second. But it first waits for
+each open transaction that has written to a table with a period, and
+meanwhile, other writes to such tables wait for the upgrade. To give up
+instead of blocking them for long, set `lock_timeout`, and try again if
+it fails.
+
 If a table with system versioning has row-level security, the upgrade
 turns that on for its history table, and warns about it. From then on,
 other roles can’t read historical rows until you create policies on the

@@ -18,6 +18,10 @@ The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-1
 
 ## What was checked and is fine
 
-- The regression suite passes on 18.7, 18.7 with `--enable-cassert`, and 19.0.
-- Random concurrent INSERT ... ON CONFLICT, MERGE, UPDATE, DELETE and savepoints, compared with a separate audit trigger: all 136,428 expected history rows were there, with the right values, and there were no others. The same while the extension was upgraded from 7.0.0 to 8.0.0.
-- Upgrades of populated databases from 1.2 and 7.0.0, the old SQL with the new `periods.so`, `pg_upgrade` from 17 to 18, and restoring dumps with event triggers off.
+As of e124efa61ed3, on 18.7, 18.7 with `--enable-cassert`, and 19.0:
+
+- The regression and isolation tests.
+- Concurrent INSERT ... ON CONFLICT, MERGE, UPDATE, DELETE and savepoints, compared with a separate audit trigger: all expected history rows were there, with the right values, and there were no others. The same while the extension was upgraded from 7.0.0 to 8.0.0.
+- Upgrades of populated databases from 1.2 and 7.0.0, the old SQL with the new `periods.so`, and `pg_upgrade` from 17 to 18.
+- Restoring dumps of 8.0.0 with event triggers on, as plain SQL, with `pg_restore`, `pg_restore -1` and `pg_restore -j8`, and dumps of 1.2 and 7.0.0 as the README says.
+- Writes to a versioned table take 8 to 28% fewer instructions than in 7.0.0.
