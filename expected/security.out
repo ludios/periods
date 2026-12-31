@@ -192,17 +192,14 @@ SET SESSION AUTHORIZATION periods_alice;
 INSERT INTO mallory.t VALUES (1, 'old');
 BEGIN;
 UPDATE mallory.t SET val = 'new' WHERE id = 1;
-NOTICE:  rule: running as postgres
-NOTICE:  trigger f, BEFORE INSERT STATEMENT: running as postgres
-NOTICE:  trigger a, BEFORE INSERT ROW: running as postgres
-NOTICE:  constraint: running as postgres
-NOTICE:  index: running as postgres
-NOTICE:  trigger b, AFTER INSERT ROW: running as postgres
-NOTICE:  trigger g, AFTER INSERT STATEMENT: running as postgres
+NOTICE:  trigger a, BEFORE INSERT ROW: running as periods_mallory
+NOTICE:  constraint: running as periods_mallory
+NOTICE:  index: running as periods_mallory
+NOTICE:  trigger b, AFTER INSERT ROW: running as periods_mallory
 \echo COMMIT
 COMMIT
 COMMIT;
-NOTICE:  trigger c, AFTER INSERT ROW: running as postgres
+NOTICE:  trigger c, AFTER INSERT ROW: running as periods_mallory
 RESET SESSION AUTHORIZATION;
 SELECT id, val, system_time_end < 'infinity' AS ended FROM mallory.t_history;
  id |          val           | ended 
@@ -212,8 +209,8 @@ SELECT id, val, system_time_end < 'infinity' AS ended FROM mallory.t_history;
 
 SET SESSION AUTHORIZATION periods_alice;
 TRUNCATE mallory.t;
-NOTICE:  trigger d, BEFORE TRUNCATE STATEMENT: running as postgres
-NOTICE:  trigger e, AFTER TRUNCATE STATEMENT: running as postgres
+NOTICE:  trigger d, BEFORE TRUNCATE STATEMENT: running as periods_mallory
+NOTICE:  trigger e, AFTER TRUNCATE STATEMENT: running as periods_mallory
 RESET SESSION AUTHORIZATION;
 SELECT count(*) FROM mallory.t_history;
  count 
