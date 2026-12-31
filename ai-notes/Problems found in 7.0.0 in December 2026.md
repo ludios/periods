@@ -18,10 +18,10 @@ The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-1
 
 ## What was checked and is fine
 
-As of e124efa61ed3, on 18.7, 18.7 with `--enable-cassert`, and 19.0:
+As of e124efa61ed3, on 18.7 unless an entry says otherwise:
 
-- The regression and isolation tests.
-- Concurrent INSERT ... ON CONFLICT, MERGE, UPDATE, DELETE and savepoints, compared with a separate audit trigger: all expected history rows were there, with the right values, and there were no others. The same while the extension was upgraded from 7.0.0 to 8.0.0.
+- The regression and isolation tests, also on 18.7 with `--enable-cassert` and on 19.0.
+- With `--enable-cassert`: concurrent INSERT ... ON CONFLICT, MERGE, UPDATE, DELETE and savepoints, compared with a separate audit trigger: all expected history rows were there, with the right values, and there were no others. The same without it, while the extension was upgraded from 7.0.0 to 8.0.0.
 - Upgrades of populated databases from 1.2 and 7.0.0, the old SQL with the new `periods.so`, and `pg_upgrade` from 17 to 18.
-- Restoring dumps of 8.0.0 with event triggers on, as plain SQL, with `pg_restore`, `pg_restore -1` and `pg_restore -j8`, and dumps of 1.2 and 7.0.0 as the README says.
-- Writes to a versioned table take 8 to 28% fewer instructions than in 7.0.0.
+- Restoring dumps of 8.0.0 with event triggers on (also on 19.0), as plain SQL, with `pg_restore`, `pg_restore -1` and `pg_restore -j8`, and dumps of 1.2 and 7.0.0 as the README says.
+- Writes to a versioned table take 8 to 28% fewer instructions than in b14b01734cf3, before the history was written without SPI.
