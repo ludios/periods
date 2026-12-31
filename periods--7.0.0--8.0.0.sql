@@ -83,6 +83,12 @@ SELECT periods._require_table_owner(caller, table_name);
 UPDATE periods.periods AS p SET period_name = p.period_name WHERE p.table_name = $2;
 $function$;
 
+CREATE OR REPLACE FUNCTION periods._execute_as_owner(table_name regclass, command text)
+ RETURNS void
+ LANGUAGE c
+ STRICT
+AS 'MODULE_PATHNAME', 'execute_as_owner';
+
 CREATE OR REPLACE FUNCTION periods._grant_targets(command pg_ddl_command)
  RETURNS oid[]
  LANGUAGE c
@@ -558,7 +564,8 @@ BEGIN
 
     /* If we've created any work for ourselves, do it now */
     IF alter_commands <> '{}' THEN
-        EXECUTE format('ALTER TABLE %I.%I %s', schema_name, table_name, array_to_string(alter_commands, ', '));
+        PERFORM periods._execute_as_owner(table_class,
+            format('ALTER TABLE %I.%I %s', schema_name, table_name, array_to_string(alter_commands, ', ')));
     END IF;
 
     /* Make sure all the excluded columns exist */
@@ -1440,6 +1447,7 @@ REVOKE EXECUTE ON FUNCTION
     periods._choose_name(text[], text, text, integer),
     periods._drop_system_time_period(oid, regclass, periods.drop_behavior, boolean),
     periods._drop_system_versioning(oid, regclass, periods.drop_behavior, boolean),
+    periods._execute_as_owner(regclass, text),
     periods._grant_targets(pg_ddl_command),
     periods._in_extension_script(),
     periods._require_table_owner(oid, regclass),

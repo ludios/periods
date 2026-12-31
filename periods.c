@@ -5,6 +5,7 @@
 #include "access/htup_details.h"
 #include "access/table.h"
 #include "access/xact.h"
+#include "catalog/pg_class.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/extension.h"
@@ -25,6 +26,7 @@
 #include "utils/datum.h"
 #include "utils/elog.h"
 #include "utils/fmgrprotos.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
@@ -41,6 +43,7 @@ PGDLLEXPORT Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum write_history(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum truncate_system_versioning(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum call_internal_function(PG_FUNCTION_ARGS);
+PGDLLEXPORT Datum execute_as_owner(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum grant_targets(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum in_extension_script(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum outer_user(PG_FUNCTION_ARGS);
@@ -49,6 +52,7 @@ PG_FUNCTION_INFO_V1(generated_always_as_row_start_end);
 PG_FUNCTION_INFO_V1(write_history);
 PG_FUNCTION_INFO_V1(truncate_system_versioning);
 PG_FUNCTION_INFO_V1(call_internal_function);
+PG_FUNCTION_INFO_V1(execute_as_owner);
 PG_FUNCTION_INFO_V1(grant_targets);
 PG_FUNCTION_INFO_V1(in_extension_script);
 PG_FUNCTION_INFO_V1(outer_user);
@@ -926,6 +930,50 @@ Datum call_internal_function(PG_FUNCTION_ARGS) {
 	fcinfo->isnull = internal->isnull;
 
 	return result;
+}
+
+/*
+ * Run an SQL command as the owner of a table, like PostgreSQL runs its own
+ * maintenance commands, and undo all changes to settings that it made.
+ *
+ * Takes the OID of the table and the command.
+ */
+Datum execute_as_owner(PG_FUNCTION_ARGS) {
+	Oid       table_id = PG_GETARG_OID(0);
+	char     *command  = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	HeapTuple tuple;
+	Oid       owner;
+	Oid       save_userid;
+	int       save_sec_context;
+	int       save_nestlevel;
+	int       ret;
+
+	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(table_id));
+	if (!HeapTupleIsValid(tuple)) {
+		elog(ERROR, "cache lookup failed for relation %u", table_id);
+	}
+	owner = ((Form_pg_class) GETSTRUCT(tuple))->relowner;
+	ReleaseSysCache(tuple);
+
+	GetUserIdAndSecContext(&save_userid, &save_sec_context);
+	SetUserIdAndSecContext(owner, save_sec_context | SECURITY_RESTRICTED_OPERATION);
+	save_nestlevel = NewGUCNestLevel();
+
+	if (SPI_connect() != SPI_OK_CONNECT) {
+		elog(ERROR, "SPI_connect failed");
+	}
+	ret = SPI_execute(command, false, 0);
+	if (ret < 0) {
+		elog(ERROR, "SPI_execute returned %s for %s", SPI_result_code_string(ret), command);
+	}
+	if (SPI_finish() != SPI_OK_FINISH) {
+		elog(ERROR, "SPI_finish failed");
+	}
+
+	AtEOXact_GUC(false, save_nestlevel);
+	SetUserIdAndSecContext(save_userid, save_sec_context);
+
+	PG_RETURN_VOID();
 }
 
 /*

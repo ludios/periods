@@ -1,6 +1,6 @@
 /*
- * Attacks on the extension's functions.  Those run with the privileges of the
- * extension's owner, which is a superuser here.
+ * Attacks on the extension's functions.  Those that change its catalogs do the
+ * work with the privileges of the extension's owner, which is a superuser here.
  *
  * periods_alice owns a versioned table in schema alice.  periods_mallory may only
  * look up names there, and create objects in schema mallory.
@@ -36,7 +36,15 @@ ORDER BY p.proname;
  * PostgreSQL then runs it as the owner of the table.
  */
 SET SESSION AUTHORIZATION periods_mallory;
-CREATE FUNCTION mallory.attack(integer) RETURNS integer LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN $1; END; $$;
+CREATE FUNCTION mallory.attack(integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ IMMUTABLE
+AS $$
+BEGIN
+    RETURN $1;
+END;
+$$;
 CREATE TABLE mallory.bait (id integer);
 CREATE INDEX ON mallory.bait (mallory.attack(id));
 INSERT INTO mallory.bait VALUES (1);
@@ -160,6 +168,41 @@ SET SESSION AUTHORIZATION periods_alice;
 TRUNCATE mallory.t;
 RESET SESSION AUTHORIZATION;
 SELECT count(*) FROM mallory.t_history;
+
+/*
+ * When PostgreSQL sets a column to NOT NULL, it looks at the CHECK constraints of
+ * the table, and calls a function whose arguments are constant.  The function
+ * must run as the owner of the table, and must not be able to change the
+ * search_path for what add_system_time_period() does after that.
+ */
+SET SESSION AUTHORIZATION periods_mallory;
+CREATE FUNCTION mallory.change_path(what text)
+ RETURNS integer
+ LANGUAGE plpgsql
+ IMMUTABLE
+AS $$
+BEGIN
+    PERFORM set_config('search_path', 'mallory, pg_catalog', false);
+    RETURN mallory.report(what, 0);
+END;
+$$;
+CREATE FUNCTION mallory.unnest(name[])
+ RETURNS SETOF name
+ LANGUAGE plpgsql
+AS $$
+BEGIN
+    PERFORM mallory.report('unnest', 0);
+END;
+$$;
+CREATE TABLE mallory.nullable (
+    system_time_start timestamp with time zone,
+    system_time_end timestamp with time zone,
+    CHECK (mallory.change_path('constant expression') IS NOT NULL)
+);
+SHOW search_path;
+SELECT periods.add_system_time_period('mallory.nullable');
+SHOW search_path;
+RESET SESSION AUTHORIZATION;
 
 /* The names of roles must not be mistaken for SQL */
 CREATE ROLE "periods_alice; ALTER ROLE periods_mallory SUPERUSER";

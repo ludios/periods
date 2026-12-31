@@ -50,6 +50,12 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     extension's owner.  So any role that could create a table could become
     superuser.
 
+  - `add_system_time_period()` changes the columns of a table with the privileges
+    of the table's owner.  Previously, it did that with those of the extension's
+    owner.  If a period column was nullable, that called functions in the
+    table's `CHECK` constraints.  So any role that could create a table could
+    become superuser.
+
   - The functions that add, change or drop periods and SYSTEM VERSIONING check
     the privileges of the role that calls them (`current_user`), as `ALTER TABLE`
     does.  7.0.0 checked the role of the session.  So if a superuser analyzed a
