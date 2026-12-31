@@ -1,0 +1,24 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1_version s2_disable s1_commit s2_commit
+s1: NOTICE:  history table "public.a_history" created for "public.a", be sure to index it properly
+step s1_version: SELECT periods.add_system_versioning('a');
+add_system_versioning
+---------------------
+                     
+(1 row)
+
+step s2_disable: ALTER TABLE a DISABLE TRIGGER USER; <waiting ...>
+step s1_commit: COMMIT;
+step s2_disable: <... completed>
+ERROR:  table "public.a" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER INSERT OR DELETE OR UPDATE ON public.a FOR EACH ROW EXECUTE FUNCTION periods.write_history()
+step s2_commit: COMMIT;
+
+starting permutation: s2_disable s1_version s2_commit s1_commit
+step s2_disable: ALTER TABLE a DISABLE TRIGGER USER;
+step s1_version: SELECT periods.add_system_versioning('a'); <waiting ...>
+step s2_commit: COMMIT;
+s1: NOTICE:  history table "public.a_history" created for "public.a", be sure to index it properly
+step s1_version: <... completed>
+ERROR:  table "public.a" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER INSERT OR DELETE OR UPDATE ON public.a FOR EACH ROW EXECUTE FUNCTION periods.write_history()
+step s1_commit: COMMIT;

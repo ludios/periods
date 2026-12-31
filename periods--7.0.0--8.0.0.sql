@@ -861,6 +861,13 @@ BEGIN
         RAISE EXCEPTION 'table "%" must be persistent', table_class;
     END IF;
 
+    /*
+     * ALTER TABLE ... DISABLE TRIGGER takes this lock, too.  Without it, another
+     * session could disable a trigger at the same time, and neither would notice
+     * what the other does.
+     */
+    EXECUTE format('LOCK TABLE ONLY %s IN SHARE ROW EXCLUSIVE MODE', table_class);
+
     /* We need a SYSTEM_TIME period. SQL:2016 11.29 SR 4 */
     SELECT p.*
     INTO period_row

@@ -1046,7 +1046,8 @@ END;
 $function$;
 
 /*
- * Begin to keep the history of a table which has a SYSTEM_TIME period.
+ * Begin to keep the history of a table which has a SYSTEM_TIME period.  Until
+ * the transaction ends, others can read the table, but not write to it.
  *
  * All objects are in the schema of the table and get its owner.  Whoever may
  * SELECT from the table may read them.  The names below are derived from the
@@ -1151,6 +1152,13 @@ BEGIN
          */
         RAISE EXCEPTION 'table "%" must be persistent', table_class;
     END IF;
+
+    /*
+     * ALTER TABLE ... DISABLE TRIGGER takes this lock, too.  Without it, another
+     * session could disable a trigger at the same time, and neither would notice
+     * what the other does.
+     */
+    EXECUTE format('LOCK TABLE ONLY %s IN SHARE ROW EXCLUSIVE MODE', table_class);
 
     /* We need a SYSTEM_TIME period. SQL:2016 11.29 SR 4 */
     SELECT p.*
