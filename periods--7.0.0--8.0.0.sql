@@ -75,6 +75,14 @@ SELECT pg_catalog.pg_advisory_xact_lock('periods.periods'::regclass::oid::intege
 SELECT periods._require_table_owner(caller, table_name);
 $function$;
 
+CREATE OR REPLACE FUNCTION periods.truncate_system_versioning()
+ RETURNS trigger
+ LANGUAGE c
+ STRICT
+ SECURITY DEFINER
+ SET search_path TO pg_catalog, pg_temp
+AS 'MODULE_PATHNAME';
+
 CREATE OR REPLACE FUNCTION periods.add_system_time_period(
     table_class regclass,
     start_column_name name DEFAULT 'system_time_start',

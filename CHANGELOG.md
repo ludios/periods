@@ -39,7 +39,16 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - Only the extension's owner may call the functions in the schema `periods`
     whose name starts with `_`.
 
+  - Rules and statement-level `INSERT` triggers on a history table no longer
+    apply when an `UPDATE` or `DELETE` writes to it.  Row-level triggers do.
+
 ### Security
+
+  - The triggers, constraints and index expressions of a history table run with
+    the privileges of its owner when a row is added to it, and when it is
+    truncated together with its table.  Previously, they ran with those of the
+    extension's owner.  So any role that could create a table could become
+    superuser.
 
   - The functions that add, change or drop periods and SYSTEM VERSIONING check
     the privileges of the role that calls them (`current_user`), as `ALTER TABLE`

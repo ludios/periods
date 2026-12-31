@@ -143,7 +143,9 @@ This instructs the system to keep a record of all changes in the table.
 We use a separate history table for this. You can create the history
 table yourself and instruct the extension to use it if you want to do
 things like choose its storage parameters. It must be a regular table
-(not a partitioned one) with the same columns.
+(not a partitioned one) with the same columns. Its row-level triggers
+fire for each row that the extension adds, with the privileges of its
+owner. Its rules and its statement-level `INSERT` triggers don’t apply.
 
 ## Temporal querying
 

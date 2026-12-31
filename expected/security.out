@@ -133,12 +133,109 @@ SELECT excluded_column_names FROM periods.system_time_periods WHERE table_name =
  {val}
 (1 row)
 
+/*
+ * A history table can have triggers, constraints and indexes: its owner may add
+ * constraints and indexes at any time, and triggers before it becomes a history
+ * table.  The functions which those call must run as that owner, whoever writes
+ * to the versioned table.
+ */
+SET SESSION AUTHORIZATION periods_mallory;
+CREATE TABLE mallory.t (id integer, val text);
+SELECT periods.add_system_time_period('mallory.t');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+GRANT SELECT, INSERT, UPDATE, TRUNCATE ON mallory.t TO periods_alice;
+CREATE FUNCTION mallory.report(what text, id integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ IMMUTABLE
+AS $$
+BEGIN
+    RAISE NOTICE '%: running as %', what, current_user;
+    RETURN id;
+END;
+$$;
+CREATE FUNCTION mallory.report()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $$
+BEGIN
+    PERFORM mallory.report(format('trigger %s, %s %s %s', TG_NAME, TG_WHEN, TG_OP, TG_LEVEL), 0);
+    IF TG_LEVEL = 'ROW' AND TG_WHEN = 'BEFORE' THEN
+        NEW.val := NEW.val || ', seen by a trigger';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TABLE mallory.t_history (LIKE mallory.t);
+ALTER TABLE mallory.t_history ADD CHECK (mallory.report('constraint', id) IS NOT NULL);
+CREATE INDEX ON mallory.t_history (mallory.report('index', id));
+CREATE TRIGGER a BEFORE INSERT ON mallory.t_history FOR EACH ROW EXECUTE FUNCTION mallory.report();
+CREATE TRIGGER b AFTER  INSERT ON mallory.t_history FOR EACH ROW EXECUTE FUNCTION mallory.report();
+CREATE CONSTRAINT TRIGGER c AFTER INSERT ON mallory.t_history DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mallory.report();
+CREATE TRIGGER d BEFORE TRUNCATE ON mallory.t_history EXECUTE FUNCTION mallory.report();
+CREATE TRIGGER e AFTER  TRUNCATE ON mallory.t_history EXECUTE FUNCTION mallory.report();
+/* These don't run at all, because write_history() doesn't use an INSERT statement */
+CREATE TRIGGER f BEFORE INSERT ON mallory.t_history EXECUTE FUNCTION mallory.report();
+CREATE TRIGGER g AFTER  INSERT ON mallory.t_history EXECUTE FUNCTION mallory.report();
+CREATE RULE h AS ON INSERT TO mallory.t_history DO ALSO SELECT mallory.report('rule', 0);
+SELECT periods.add_system_versioning('mallory.t');
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+SET SESSION AUTHORIZATION periods_alice;
+INSERT INTO mallory.t VALUES (1, 'old');
+BEGIN;
+UPDATE mallory.t SET val = 'new' WHERE id = 1;
+NOTICE:  rule: running as postgres
+NOTICE:  trigger f, BEFORE INSERT STATEMENT: running as postgres
+NOTICE:  trigger a, BEFORE INSERT ROW: running as postgres
+NOTICE:  constraint: running as postgres
+NOTICE:  index: running as postgres
+NOTICE:  trigger b, AFTER INSERT ROW: running as postgres
+NOTICE:  trigger g, AFTER INSERT STATEMENT: running as postgres
+\echo COMMIT
+COMMIT
+COMMIT;
+NOTICE:  trigger c, AFTER INSERT ROW: running as postgres
+RESET SESSION AUTHORIZATION;
+SELECT id, val, system_time_end < 'infinity' AS ended FROM mallory.t_history;
+ id |          val           | ended 
+----+------------------------+-------
+  1 | old, seen by a trigger | t
+(1 row)
+
+SET SESSION AUTHORIZATION periods_alice;
+TRUNCATE mallory.t;
+NOTICE:  trigger d, BEFORE TRUNCATE STATEMENT: running as postgres
+NOTICE:  trigger e, AFTER TRUNCATE STATEMENT: running as postgres
+RESET SESSION AUTHORIZATION;
+SELECT count(*) FROM mallory.t_history;
+ count 
+-------
+     0
+(1 row)
+
 DROP SCHEMA mallory CASCADE;
-NOTICE:  drop cascades to 4 other objects
+NOTICE:  drop cascades to 13 other objects
 DETAIL:  drop cascades to function mallory.attack(integer)
 drop cascades to table mallory.bait
 drop cascades to table mallory.referring
 drop cascades to function mallory.attack()
+drop cascades to table mallory.t
+drop cascades to function mallory.report(text,integer)
+drop cascades to function mallory.report()
+drop cascades to table mallory.t_history
+drop cascades to view mallory.t_with_history
+drop cascades to function mallory.t__as_of(timestamp with time zone)
+drop cascades to function mallory.t__between(timestamp with time zone,timestamp with time zone)
+drop cascades to function mallory.t__between_symmetric(timestamp with time zone,timestamp with time zone)
+drop cascades to function mallory.t__from_to(timestamp with time zone,timestamp with time zone)
 DROP SCHEMA alice CASCADE;
 NOTICE:  drop cascades to 9 other objects
 DETAIL:  drop cascades to table alice.t

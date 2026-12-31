@@ -243,28 +243,11 @@ AS 'MODULE_PATHNAME';
  */
 CREATE FUNCTION periods.truncate_system_versioning()
  RETURNS trigger
- LANGUAGE plpgsql
+ LANGUAGE c
  STRICT
  SECURITY DEFINER
  SET search_path TO pg_catalog, pg_temp
-AS
-$function$
-#variable_conflict use_variable
-DECLARE
-    history_table_name regclass;
-BEGIN
-    SELECT sv.history_table_name
-    INTO history_table_name
-    FROM periods.system_versioning AS sv
-    WHERE sv.table_name = TG_RELID;
-
-    IF FOUND THEN
-        EXECUTE format('TRUNCATE %s', history_table_name);
-    END IF;
-
-    RETURN NULL;
-END;
-$function$;
+AS 'MODULE_PATHNAME';
 
 /*
  * Add a SYSTEM_TIME period to a table.  Always returns true.

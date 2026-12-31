@@ -99,6 +99,68 @@ SELECT periods.set_system_time_period_excluded_columns('alice.t', '{}');
 RESET SESSION AUTHORIZATION;
 SELECT excluded_column_names FROM periods.system_time_periods WHERE table_name = 'alice.t'::regclass;
 
+/*
+ * A history table can have triggers, constraints and indexes: its owner may add
+ * constraints and indexes at any time, and triggers before it becomes a history
+ * table.  The functions which those call must run as that owner, whoever writes
+ * to the versioned table.
+ */
+SET SESSION AUTHORIZATION periods_mallory;
+CREATE TABLE mallory.t (id integer, val text);
+SELECT periods.add_system_time_period('mallory.t');
+GRANT SELECT, INSERT, UPDATE, TRUNCATE ON mallory.t TO periods_alice;
+
+CREATE FUNCTION mallory.report(what text, id integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ IMMUTABLE
+AS $$
+BEGIN
+    RAISE NOTICE '%: running as %', what, current_user;
+    RETURN id;
+END;
+$$;
+CREATE FUNCTION mallory.report()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $$
+BEGIN
+    PERFORM mallory.report(format('trigger %s, %s %s %s', TG_NAME, TG_WHEN, TG_OP, TG_LEVEL), 0);
+    IF TG_LEVEL = 'ROW' AND TG_WHEN = 'BEFORE' THEN
+        NEW.val := NEW.val || ', seen by a trigger';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TABLE mallory.t_history (LIKE mallory.t);
+ALTER TABLE mallory.t_history ADD CHECK (mallory.report('constraint', id) IS NOT NULL);
+CREATE INDEX ON mallory.t_history (mallory.report('index', id));
+CREATE TRIGGER a BEFORE INSERT ON mallory.t_history FOR EACH ROW EXECUTE FUNCTION mallory.report();
+CREATE TRIGGER b AFTER  INSERT ON mallory.t_history FOR EACH ROW EXECUTE FUNCTION mallory.report();
+CREATE CONSTRAINT TRIGGER c AFTER INSERT ON mallory.t_history DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mallory.report();
+CREATE TRIGGER d BEFORE TRUNCATE ON mallory.t_history EXECUTE FUNCTION mallory.report();
+CREATE TRIGGER e AFTER  TRUNCATE ON mallory.t_history EXECUTE FUNCTION mallory.report();
+
+/* These don't run at all, because write_history() doesn't use an INSERT statement */
+CREATE TRIGGER f BEFORE INSERT ON mallory.t_history EXECUTE FUNCTION mallory.report();
+CREATE TRIGGER g AFTER  INSERT ON mallory.t_history EXECUTE FUNCTION mallory.report();
+CREATE RULE h AS ON INSERT TO mallory.t_history DO ALSO SELECT mallory.report('rule', 0);
+
+SELECT periods.add_system_versioning('mallory.t');
+
+SET SESSION AUTHORIZATION periods_alice;
+INSERT INTO mallory.t VALUES (1, 'old');
+BEGIN;
+UPDATE mallory.t SET val = 'new' WHERE id = 1;
+\echo COMMIT
+COMMIT;
+RESET SESSION AUTHORIZATION;
+SELECT id, val, system_time_end < 'infinity' AS ended FROM mallory.t_history;
+SET SESSION AUTHORIZATION periods_alice;
+TRUNCATE mallory.t;
+RESET SESSION AUTHORIZATION;
+SELECT count(*) FROM mallory.t_history;
+
 DROP SCHEMA mallory CASCADE;
 DROP SCHEMA alice CASCADE;
 DROP ROLE periods_alice;

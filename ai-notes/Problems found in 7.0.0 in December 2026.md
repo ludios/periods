@@ -10,7 +10,6 @@ The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-1
 
 ## Security
 
-- **Superuser through the history table** (also in 1.2). `write_history()` and `truncate_system_versioning()` are SECURITY DEFINER, and run the history table's triggers, rules, CHECK constraints and index expressions as the extension's owner. The table's owner can add those. So any role that can create a table can become superuser. The owner has only SELECT on the history table, so switching to the owner around the INSERT isn't enough: it needs an insert without an ACL check, such as `ExecSimpleRelationInsert()`, which would also replace the plan cache but ignores rules and statement triggers. The TRUNCATE needs the same care.
 - **Superuser through a role name** (also in 1.2). The GRANT and REVOKE propagation in `health_checks()` pastes `a.rolname` without `quote_ident()`. A role with CREATEROLE can exploit it. For the same reason, `GRANT SELECT ON t TO "app-user"` fails on a versioned table.
 - **Row-level security doesn't apply to the history.** If a policy shows a role only one row of the base table, that role can still read all rows, old and current, through `t_with_history`, and all old rows in `t_history`. The view runs with the privileges of its owner, and the history table doesn't get the policies of the base table.
 

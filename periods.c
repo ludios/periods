@@ -1,26 +1,25 @@
 #include "postgres.h"
 #include "fmgr.h"
 
+#include "access/attmap.h"
 #include "access/htup_details.h"
-#include "access/heapam.h"
 #include "access/table.h"
-#include "access/tupconvert.h"
 #include "access/xact.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
+#include "commands/tablecmds.h"
 #include "commands/trigger.h"
 #include "datatype/timestamp.h"
+#include "executor/executor.h"
 #include "executor/spi.h"
-#include "funcapi.h"
-#include "lib/stringinfo.h"
 #include "miscadmin.h"
 #include "nodes/bitmapset.h"
+#include "parser/parse_relation.h"
 #include "utils/builtins.h"
 #include "utils/date.h"
 #include "utils/datum.h"
 #include "utils/elog.h"
 #include "utils/fmgrprotos.h"
-#include "utils/hsearch.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/rel.h"
@@ -35,11 +34,13 @@ PG_MODULE_MAGIC;
 
 PGDLLEXPORT Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum write_history(PG_FUNCTION_ARGS);
+PGDLLEXPORT Datum truncate_system_versioning(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum call_internal_function(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum outer_user(PG_FUNCTION_ARGS);
 
 PG_FUNCTION_INFO_V1(generated_always_as_row_start_end);
 PG_FUNCTION_INFO_V1(write_history);
+PG_FUNCTION_INFO_V1(truncate_system_versioning);
 PG_FUNCTION_INFO_V1(call_internal_function);
 PG_FUNCTION_INFO_V1(outer_user);
 
@@ -54,26 +55,6 @@ PG_FUNCTION_INFO_V1(outer_user);
 #define INFINITE_TSTZ    TimestampTzGetDatum(DT_NOEND)
 #define INFINITE_TS      TimestampGetDatum(DT_NOEND)
 #define INFINITE_DATE    DateADTGetDatum(DATEVAL_NOEND)
-
-/* Plan caches for inserting into history tables */
-static HTAB *InsertHistoryPlanHash = NULL;
-
-typedef struct InsertHistoryPlanEntry {
-	Oid        history_relid;           /* the hash key; must be first */
-	char       schemaname[NAMEDATALEN];
-	char       tablename[NAMEDATALEN];
-	Oid        paramtype;               /* composite type the plan's $1 was prepared with */
-	SPIPlanPtr qplan;
-} InsertHistoryPlanEntry;
-
-static HTAB *CreateInsertHistoryPlanHash(void) {
-	HASHCTL ctl;
-
-	ctl.keysize   = sizeof(Oid);
-	ctl.entrysize = sizeof(InsertHistoryPlanEntry);
-
-	return hash_create("Insert History Hash", 16, &ctl, HASH_ELEM | HASH_BLOBS);
-}
 
 static void GetPeriodColumnNames(Relation rel, char *period_name, char **start_name, char **end_name) {
 	int            ret;
@@ -523,88 +504,88 @@ Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS) {
 	return PointerGetDatum(new_row);
 }
 
-static void insert_into_history(Relation history_rel, HeapTuple history_tuple) {
-	InsertHistoryPlanEntry *hentry;
-	bool   found;
-	char  *schemaname    = SPI_getnspname(history_rel);
-	char  *tablename     = SPI_getrelname(history_rel);
-	Oid    history_relid = history_rel->rd_id;
-	Oid    type          = HeapTupleHeaderGetTypeId(history_tuple->t_data);
-	Datum  value;
-	int    ret;
+/*
+ * Insert a row into a history table.
+ *
+ * The owner of the table may have given it triggers, constraints and indexes,
+ * and with them functions that run for each new row.  Those must not run with
+ * the privileges of the extension's owner, which write_history() has, so this
+ * switches to the owner of the table.  But that role has only SELECT on the
+ * table.  So do what the workers of logical replication do, and insert the row
+ * without an INSERT statement: this doesn't check privileges, and also ignores
+ * row-level security, rules and statement-level triggers.
+ *
+ * base_rel:    the table with SYSTEM VERSIONING.
+ * base_slot:   the row, as it was in that table.
+ * history_rel: the history table, locked by the caller.
+ * end_name:    the name of the column in which the period ends.
+ * end:         the end of the row's validity, to store in that column.
+ */
+static void InsertIntoHistory(Relation base_rel, TupleTableSlot *base_slot, Relation history_rel, char *end_name, Datum end) {
+	TupleDesc       history_tupledesc = RelationGetDescr(history_rel);
+	int             end_num           = SPI_fnumber(history_tupledesc, end_name);
+	AttrMap        *map;
+	Oid             save_userid;
+	int             save_sec_context;
+	EState         *estate;
+	RangeTblEntry  *rte;
+	List           *perminfos = NIL;
+	ResultRelInfo  *result_rel;
+	TupleTableSlot *slot;
+	int             i;
 
-	if (SPI_connect() != SPI_OK_CONNECT) {
-		elog(ERROR, "SPI_connect failed");
+	if (end_num <= 0) {
+		elog(ERROR, "column \"%s\" not found in history table \"%s\"",
+		     end_name, RelationGetRelationName(history_rel));
 	}
 
-	if (!InsertHistoryPlanHash) {
-		InsertHistoryPlanHash = CreateInsertHistoryPlanHash();
+	/* The columns can be at other positions (https://github.com/xocolatl/periods/issues/5) */
+	map = build_attrmap_by_name(RelationGetDescr(base_rel), history_tupledesc, false);
+
+	GetUserIdAndSecContext(&save_userid, &save_sec_context);
+	SetUserIdAndSecContext(history_rel->rd_rel->relowner,
+	                       save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
+
+	/* The least that the executor needs in order to insert a row into a table */
+	estate           = CreateExecutorState();
+	rte              = makeNode(RangeTblEntry);
+	rte->rtekind     = RTE_RELATION;
+	rte->relid       = RelationGetRelid(history_rel);
+	rte->relkind     = history_rel->rd_rel->relkind;
+	rte->rellockmode = RowExclusiveLock;
+	addRTEPermissionInfo(&perminfos, rte);
+	ExecInitRangeTable(estate, list_make1(rte), perminfos, bms_make_singleton(1));
+
+	result_rel = makeNode(ResultRelInfo);
+	InitResultRelInfo(result_rel, history_rel, 1, NULL, 0);
+	estate->es_opened_result_relations = lappend(estate->es_opened_result_relations, result_rel);
+	estate->es_output_cid              = GetCurrentCommandId(true);
+
+	/* Build the row */
+	slot = ExecInitExtraTupleSlot(estate, history_tupledesc, &TTSOpsVirtual);
+	slot_getallattrs(base_slot);
+	for (i = 0; i < history_tupledesc->natts; i++) {
+		AttrNumber base_num = map->attnums[i]; /* 0 if the history table's column was dropped */
+
+		slot->tts_values[i] = base_num == 0 ? (Datum) 0 : base_slot->tts_values[base_num-1];
+		slot->tts_isnull[i] = base_num == 0 ? true      : base_slot->tts_isnull[base_num-1];
 	}
+	slot->tts_values[end_num-1] = end;
+	slot->tts_isnull[end_num-1] = false;
+	ExecStoreVirtualTuple(slot);
 
-	/* Fetch the cached plan */
-	hentry = (InsertHistoryPlanEntry *) hash_search(
-	        InsertHistoryPlanHash,
-	        &history_relid,
-	        HASH_ENTER,
-	        &found);
+	/* Insert it, and fire the row-level triggers */
+	AfterTriggerBeginQuery();
+	ExecOpenIndices(result_rel, false);
+	ExecSimpleRelationInsert(result_rel, estate, slot);
+	ExecCloseIndices(result_rel);
+	AfterTriggerEndQuery(estate);
 
-	/* dynahash only copies the key; make a fresh entry presentable */
-	if (!found) {
-		hentry->schemaname[0] = '\0';
-		hentry->tablename[0]  = '\0';
-		hentry->paramtype     = InvalidOid;
-		hentry->qplan         = NULL;
-	}
+	ExecCloseTrigTargetRelations(estate);
+	ExecResetTupleTable(estate->es_tupleTable, false);
+	FreeExecutorState(estate);
 
-	/*
-	 * If there is no plan yet, or the table's qualified name or the tuple's
-	 * composite type changed since it was prepared, re-plan it.
-	 */
-	if (hentry->qplan == NULL ||
-	    strcmp(hentry->schemaname, schemaname) != 0 ||
-	    strcmp(hentry->tablename, tablename) != 0 ||
-	    hentry->paramtype != type) {
-		StringInfo buf = makeStringInfo();
-		SPIPlanPtr qplan;
-
-		appendStringInfo(buf, "INSERT INTO %s VALUES (($1).*)",
-		        quote_qualified_identifier(schemaname, tablename));
-
-		qplan = SPI_prepare(buf->data, 1, &type);
-		if (qplan == NULL) {
-			elog(ERROR, "SPI_prepare returned %s for %s",
-			     SPI_result_code_string(SPI_result), buf->data);
-		}
-
-		ret = SPI_keepplan(qplan);
-		if (ret != 0) {
-			elog(ERROR, "SPI_keepplan returned %s", SPI_result_code_string(ret));
-		}
-
-		/*
-		 * Replace the previous plan only once its successor is safely kept, so
-		 * that erroring out above cannot leave a freed plan in the cache.
-		 */
-		if (hentry->qplan != NULL) {
-			SPI_freeplan(hentry->qplan);
-		}
-
-		strlcpy(hentry->schemaname, schemaname, sizeof(hentry->schemaname));
-		strlcpy(hentry->tablename,  tablename,  sizeof(hentry->tablename));
-		hentry->paramtype = type;
-		hentry->qplan     = qplan;
-	}
-
-	/* Do the INSERT */
-	value = HeapTupleGetDatum(history_tuple);
-	ret = SPI_execute_plan(hentry->qplan, &value, NULL, false, 0);
-	if (ret != SPI_OK_INSERT) {
-		elog(ERROR, "SPI_execute returned %s", SPI_result_code_string(ret));
-	}
-
-	if (SPI_finish() != SPI_OK_FINISH) {
-		elog(ERROR, "SPI_finish failed");
-	}
+	SetUserIdAndSecContext(save_userid, save_sec_context);
 }
 
 Datum write_history(PG_FUNCTION_ARGS) {
@@ -759,55 +740,58 @@ Datum write_history(PG_FUNCTION_ARGS) {
 	 */
 	history_id = GetHistoryTable(rel);
 	if (OidIsValid(history_id)) {
-		Relation  history_rel;
-		TupleDesc history_tupledesc;
-		HeapTuple history_tuple;
-		int16     history_end_num;
-		TupleConversionMap *map;
-		Datum    *values;
-		bool     *nulls;
+		Relation history_rel = table_open(history_id, RowExclusiveLock);
 
-		/* Open the history table for inserting */
-		history_rel       = table_open(history_id, RowExclusiveLock);
-		history_tupledesc = RelationGetDescr(history_rel);
-		history_end_num   = SPI_fnumber(history_tupledesc, end_name);
+		InsertIntoHistory(rel, trigdata->tg_trigslot, history_rel, end_name, GetRowStart(typeid));
+
+		/* Keep the lock until end of transaction */
+		table_close(history_rel, NoLock);
+	}
+
+	return PointerGetDatum(NULL);
+}
+
+Datum truncate_system_versioning(PG_FUNCTION_ARGS) {
+	TriggerData *trigdata = castNode(TriggerData, fcinfo->context);
+	const char  *funcname = "truncate_system_versioning";
+	Oid          history_id;
+
+	if (!CALLED_AS_TRIGGER(fcinfo)) {
+		ereport(ERROR,
+		        (errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
+		         errmsg("function \"%s\" was not called by trigger manager",
+		                funcname)));
+	}
+
+	if (!TRIGGER_FIRED_AFTER(trigdata->tg_event) ||
+	    !TRIGGER_FIRED_BY_TRUNCATE(trigdata->tg_event)) {
+		ereport(ERROR,
+		        (errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
+		         errmsg("function \"%s\" must be fired AFTER TRUNCATE",
+		                funcname)));
+	}
+
+	history_id = GetHistoryTable(trigdata->tg_relation);
+	if (OidIsValid(history_id)) {
+		Relation history_rel = table_open(history_id, AccessExclusiveLock);
+		List    *relids      = list_make1_oid(history_id);
+		Oid      save_userid;
+		int      save_sec_context;
+
+		CheckTableNotInUse(history_rel, "TRUNCATE");
 
 		/*
-		 * We may have to convert the tuple structure between the table and the
-		 * history table.
-		 *
-		 * See https://github.com/xocolatl/periods/issues/5
+		 * This fires the TRUNCATE triggers of the history table.  As in
+		 * InsertIntoHistory(), they must run as the owner of that table, which
+		 * doesn't have the privilege to TRUNCATE it.  This doesn't check that.
 		 */
-		map = convert_tuples_by_name(tupledesc, history_tupledesc);
-		if (map != NULL) {
-			history_tuple = execute_attr_map_tuple(old_row, map);
-			free_conversion_map(map);
-		} else {
-			history_tuple = old_row;
-
-			/*
-			 * Use the main table's tupledesc if there is no map so that
-			 * missing attributes are filled in.  This corrects for bug #16242
-			 * which was found by this very problem.
-			 */
-			history_tupledesc = tupledesc;
-		}
-
-		/* Build the new tuple for the history table */
-		values = (Datum *) palloc(history_tupledesc->natts * sizeof(Datum));
-		nulls  =  (bool *) palloc(history_tupledesc->natts * sizeof(bool));
-
-		/* Modify the historical ROW END on the fly */
-		heap_deform_tuple(history_tuple, history_tupledesc, values, nulls);
-		values[history_end_num-1] = GetRowStart(typeid);
-		nulls[history_end_num-1]  = false;
-		history_tuple = heap_form_tuple(history_tupledesc, values, nulls);
-
-		pfree(values);
-		pfree(nulls);
-
-		/* INSERT the row */
-		insert_into_history(history_rel, history_tuple);
+		GetUserIdAndSecContext(&save_userid, &save_sec_context);
+		SetUserIdAndSecContext(history_rel->rd_rel->relowner,
+		                       save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
+		ExecuteTruncateGuts(list_make1(history_rel), relids,
+		                    RelationIsLogicallyLogged(history_rel) ? relids : NIL,
+		                    DROP_RESTRICT, false, false);
+		SetUserIdAndSecContext(save_userid, save_sec_context);
 
 		/* Keep the lock until end of transaction */
 		table_close(history_rel, NoLock);

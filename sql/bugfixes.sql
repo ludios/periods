@@ -11,10 +11,8 @@
 SET ROLE TO periods_unprivileged_user;
 
 /*
- * §4.1: insert_into_history()'s plan cache must re-plan exactly when the
- * history table's qualified name changes: not on every write (which leaks
- * one kept plan per history-writing statement), and never running a stale
- * plan after the history table changed both schema and name.
+ * §4.1: write_history() kept a plan for each history table, and ran a stale
+ * one after the history table had changed both schema and name.
  */
 
 CREATE TABLE pc_leak (id integer PRIMARY KEY, val integer);
@@ -22,27 +20,13 @@ SELECT periods.add_system_time_period('pc_leak');
 SELECT periods.add_system_versioning('pc_leak');
 INSERT INTO pc_leak (id, val) VALUES (1, 0);
 UPDATE pc_leak SET val = 1;
-UPDATE pc_leak SET val = 2;
-UPDATE pc_leak SET val = 3;
-UPDATE pc_leak SET val = 4;
-UPDATE pc_leak SET val = 5;
 
-/*
- * Count this backend's cached history INSERT plans: one per UPDATE when
- * leaking, exactly one when behaving.  pg_backend_memory_contexts needs a
- * superuser.
- */
 RESET ROLE;
-SELECT count(*) AS cached_history_insert_plans
-FROM pg_backend_memory_contexts
-WHERE ident LIKE 'INSERT INTO %pc_leak_history%';
-
-/* Changing both schema and name of the history table must cause a re-plan. */
 CREATE SCHEMA pc_leak_hs;
 ALTER TABLE pc_leak_history SET SCHEMA pc_leak_hs;
 ALTER TABLE pc_leak_hs.pc_leak_history RENAME TO relocated_history;
 
-UPDATE pc_leak SET val = 6;
+UPDATE pc_leak SET val = 2;
 SELECT val FROM pc_leak_hs.relocated_history ORDER BY val;
 
 SELECT periods.drop_system_versioning('pc_leak', drop_behavior => 'CASCADE', purge => true);
