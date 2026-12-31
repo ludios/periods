@@ -208,6 +208,31 @@ It is up to you to make sure you alter the history table in a way that
 is compatible with the main table. Re-activating system versioning will
 verify this.
 
+## Restoring a dump
+
+Turn event triggers off while you restore a dump (`pg_upgrade` doesn’t
+need this). Do it as a superuser, into an empty database:
+
+``` sh
+PGOPTIONS='-c event_triggers=off' pg_restore --exit-on-error -d DATABASE FILE
+PGOPTIONS='-c event_triggers=off' psql -X -v ON_ERROR_STOP=1 -d DATABASE -f FILE
+```
+
+Otherwise, the event triggers of this extension reject `GRANT` and
+`REVOKE` statements, because the privileges of the history tables aren’t
+restored yet. The privileges of all objects in the database can be
+wrong then, not only those of tables with system versioning, and the
+owner of a history table can write to it.
+
+***Don’t use the `--jobs` (`-j`) option of `pg_restore`.*** It can load
+this extension’s own tables in the wrong order. That fails, and then the
+affected tables silently no longer keep their history.
+
+A dump of a database with version 7.0.0 contains tables which version
+8.0.0 doesn’t have. Before you restore it, run
+`CREATE EXTENSION periods VERSION '7.0.0'` in the empty database.
+Afterwards, upgrade.
+
 ## Upgrading from 7.0.0
 
 ``` sql
