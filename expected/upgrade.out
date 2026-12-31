@@ -4,7 +4,7 @@
  */
 /* Leave out CONTEXT, which has line numbers of our functions */
 \set SHOW_CONTEXT never
-/* Everything about an extension that ALTER EXTENSION UPDATE must get right */
+/* The properties of the extension's objects that an upgrade could get wrong */
 CREATE VIEW extension_contents AS
     WITH member (classid, objid) AS (
         SELECT d.classid, d.objid
@@ -30,6 +30,19 @@ CREATE VIEW extension_contents AS
     SELECT c.oid::regclass::text, 'comment', obj_description(c.oid, 'pg_class')
     FROM member AS m
     JOIN pg_class AS c ON (m.classid, m.objid) = ('pg_class'::regclass, c.oid)
+    UNION ALL
+    SELECT c.oid::regclass::text, 'definition', pg_get_viewdef(c.oid)
+    FROM member AS m
+    JOIN pg_class AS c ON (m.classid, m.objid) = ('pg_class'::regclass, c.oid)
+    WHERE c.relkind = 'v'
+    UNION ALL
+    SELECT n.nspname, 'privileges', n.nspacl::text
+    FROM member AS m
+    JOIN pg_namespace AS n ON (m.classid, m.objid) = ('pg_namespace'::regclass, n.oid)
+    UNION ALL
+    SELECT e.enumtypid::regtype::text, 'label', concat_ws(' ', e.enumsortorder, e.enumlabel)
+    FROM member AS m
+    JOIN pg_enum AS e ON (m.classid, m.objid) = ('pg_type'::regclass, e.enumtypid)
     UNION ALL
     SELECT format('%s.%s', a.attrelid::regclass, a.attname), 'column',
            concat_ws(' ', a.attnum, format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(ad.adbin, ad.adrelid))
