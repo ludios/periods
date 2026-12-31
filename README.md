@@ -142,7 +142,8 @@ SELECT periods.add_system_versioning('example');
 This instructs the system to keep a record of all changes in the table.
 We use a separate history table for this. You can create the history
 table yourself and instruct the extension to use it if you want to do
-things like add partitioning.
+things like choose its storage parameters. It must be a regular table
+(not a partitioned one) with the same columns.
 
 ## Temporal querying
 
@@ -177,7 +178,7 @@ In order to trim old data, `SYSTEM VERSIONING` must be suspended.
 ``` sql
 BEGIN;
 SELECT periods.drop_system_versioning('t');
-GRANT DELETE ON TABLE t TO CURRENT_USER;
+GRANT DELETE ON TABLE t_history TO CURRENT_USER;
 DELETE FROM t_history WHERE system_time_end < now() - interval '1 year';
 SELECT periods.add_system_versioning('t');
 COMMIT;
