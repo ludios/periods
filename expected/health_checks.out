@@ -31,3 +31,33 @@ SELECT periods.drop_system_versioning('log', purge => true);
 (1 row)
 
 DROP TABLE log;
+/* REINDEX fires event triggers in a read-only transaction, too, which can't correct anything then */
+CREATE TABLE reindexed (id integer PRIMARY KEY);
+SELECT periods.add_system_time_period('reindexed');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('reindexed');
+NOTICE:  history table "public.reindexed_history" created for "public.reindexed", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+RESET ROLE;
+SET event_triggers TO off;
+GRANT INSERT ON TABLE reindexed_history TO PUBLIC;
+RESET event_triggers;
+SET ROLE TO periods_unprivileged_user;
+BEGIN READ ONLY;
+REINDEX TABLE reindexed;
+COMMIT;
+SELECT periods.drop_system_versioning('reindexed', 'CASCADE', true);
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+DROP TABLE reindexed;

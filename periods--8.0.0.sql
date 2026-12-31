@@ -1551,6 +1551,11 @@ $function$
 DECLARE
     r record;
 BEGIN
+    /* A read-only transaction can run REINDEX, but nothing that renames */
+    IF current_setting('transaction_read_only')::boolean THEN
+        RETURN;
+    END IF;
+
     ---
     --- periods
     ---
@@ -1737,6 +1742,11 @@ BEGIN
      * pg_dump then leaves them out.
      */
     IF periods._in_extension_script() THEN
+        RETURN;
+    END IF;
+
+    /* We couldn't change anything in a read-only transaction, which can run REINDEX */
+    IF current_setting('transaction_read_only')::boolean THEN
         RETURN;
     END IF;
 

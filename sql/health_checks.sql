@@ -14,3 +14,18 @@ SELECT periods.add_system_versioning('log');
 ALTER TABLE log_history SET UNLOGGED; -- fails
 SELECT periods.drop_system_versioning('log', purge => true);
 DROP TABLE log;
+
+/* REINDEX fires event triggers in a read-only transaction, too, which can't correct anything then */
+CREATE TABLE reindexed (id integer PRIMARY KEY);
+SELECT periods.add_system_time_period('reindexed');
+SELECT periods.add_system_versioning('reindexed');
+RESET ROLE;
+SET event_triggers TO off;
+GRANT INSERT ON TABLE reindexed_history TO PUBLIC;
+RESET event_triggers;
+SET ROLE TO periods_unprivileged_user;
+BEGIN READ ONLY;
+REINDEX TABLE reindexed;
+COMMIT;
+SELECT periods.drop_system_versioning('reindexed', 'CASCADE', true);
+DROP TABLE reindexed;
