@@ -5,7 +5,7 @@ FROM pg_extension
 WHERE extname = 'periods';
  extversion 
 ------------
- 7.0.0
+ 8.0.0
 (1 row)
 
 DROP ROLE periods_unprivileged_user;
