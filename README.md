@@ -30,7 +30,7 @@ This extension only has `SYSTEM_TIME`. For application time, use a range
 column and the temporal keys that PostgreSQL has since version 18:
 
 ``` sql
-CREATE EXTENSION btree_gist; -- for the "id" part of the key
+CREATE EXTENSION btree_gist; -- for the product_id part of the keys
 
 CREATE TABLE price (
     product_id bigint,
@@ -225,19 +225,24 @@ wrong then, not only those of tables with system versioning, and the
 owner of a history table can write to it.
 
 ***Don’t use the `--jobs` (`-j`) option of `pg_restore`.*** It can load
-this extension’s own tables in the wrong order. That fails, and then the
-affected tables silently no longer keep their history.
+this extension’s own tables in the wrong order, which fails and loses
+their rows. If you use the restored database despite that error, the
+affected tables silently don’t keep their history.
 
-A dump of a database with version 7.0.0 contains tables which version
-8.0.0 doesn’t have. Before you restore it, run
-`CREATE EXTENSION periods VERSION '7.0.0'` in the empty database.
-Afterwards, upgrade.
+A dump of a database with an older version of this extension contains
+tables which version 8.0.0 doesn’t have. Before you restore it, create
+the extension in the empty database with the version that the dumped
+database had, for example with
+`CREATE EXTENSION periods VERSION '7.0.0'`. Afterwards, upgrade.
 
 ## Upgrading from 7.0.0
 
 ``` sql
 ALTER EXTENSION periods UPDATE;
 ```
+
+If the database has a version older than 7.0.0, first run
+`ALTER EXTENSION periods UPDATE TO '7.0.0'`.
 
 Version 8.0.0 removed application time. The upgrade fails, and changes
 nothing, if the database still has an application-time period, a unique
