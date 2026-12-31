@@ -3,6 +3,8 @@
  * (ai-code-reviews/claude.md).  Section markers below refer to that
  * document's numbering.
  */
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
 /* Run tests as unprivileged user */
 SET ROLE TO periods_unprivileged_user;
 /*
@@ -86,7 +88,6 @@ SELECT periods.add_system_time_period('bcp');
 /* Dropping the bounds constraint out from under the period must be blocked. */
 ALTER TABLE bcp DROP CONSTRAINT bcp_system_time_check;
 ERROR:  cannot drop constraint "bcp_system_time_check" on table "public.bcp" because it is used in period "system_time"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 167 at RAISE
 /* And purging the period must work. */
 SELECT periods.drop_system_time_period('bcp', purge => true);
  drop_system_time_period 
@@ -146,7 +147,6 @@ SELECT periods.add_system_time_period('nn');
 
 ALTER TABLE nn ALTER COLUMN system_time_start DROP NOT NULL;
 ERROR:  cannot drop NOT NULL from column "system_time_start" of table "public.nn" because it is part of the period "system_time"
-CONTEXT:  PL/pgSQL function periods.health_checks() line 251 at RAISE
 DROP TABLE nn;
 /*
  * §6.1: truncate_system_versioning() read the history table's regclass into a
@@ -293,7 +293,6 @@ DROP TABLE b31_ok;
 CREATE TABLE t2_excl (id integer PRIMARY KEY, val text);
 SELECT periods.add_system_time_period('t2_excl', excluded_column_names => '{system_time_start}');
 ERROR:  cannot exclude period column "system_time_start"
-CONTEXT:  PL/pgSQL function periods.add_system_time_period(regclass,name,name,name,name,name,name,name,name[]) line 288 at RAISE
 SELECT periods.add_system_time_period('t2_excl');
  add_system_time_period 
 ------------------------
@@ -323,7 +322,6 @@ SELECT count(*) AS history_rows FROM t2_excl_history;
 
 SELECT periods.set_system_time_period_excluded_columns('t2_excl', '{system_time_end}');
 ERROR:  cannot exclude period column "system_time_end"
-CONTEXT:  PL/pgSQL function periods.set_system_time_period_excluded_columns(regclass,name[]) line 47 at RAISE
 /* Excluding an ordinary column must keep working */
 SELECT periods.set_system_time_period_excluded_columns('t2_excl', '{val}');
  set_system_time_period_excluded_columns 
@@ -356,7 +354,6 @@ SELECT periods.add_system_time_period('t2_names', 'my_start', 'my_end');
 
 SELECT periods.set_system_time_period_excluded_columns('t2_names', '{my_end}');
 ERROR:  cannot exclude period column "my_end"
-CONTEXT:  PL/pgSQL function periods.set_system_time_period_excluded_columns(regclass,name[]) line 47 at RAISE
 SELECT stp.excluded_column_names
 FROM periods.system_time_periods AS stp
 WHERE stp.table_name = 't2_names'::regclass;
@@ -580,12 +577,10 @@ SELECT periods.add_system_time_period('d6');
 CREATE VIEW d6_history AS SELECT * FROM d6;
 SELECT periods.add_system_versioning('d6');
 ERROR:  history relation "public.d6_history" must be a regular table
-CONTEXT:  PL/pgSQL function periods.add_system_versioning(regclass,name,name,name,name,name,name) line 108 at RAISE
 DROP VIEW d6_history;
 CREATE MATERIALIZED VIEW d6_history AS SELECT * FROM d6;
 SELECT periods.add_system_versioning('d6');
 ERROR:  history relation "public.d6_history" must be a regular table
-CONTEXT:  PL/pgSQL function periods.add_system_versioning(regclass,name,name,name,name,name,name) line 108 at RAISE
 DROP MATERIALIZED VIEW d6_history;
 /* Adopting a legitimate pre-existing plain table must keep working */
 CREATE TABLE d6_history (LIKE d6);
@@ -737,34 +732,14 @@ SELECT count(*) FROM b33.versioned;
 ERROR:  permission denied for table versioned
 SELECT periods.add_system_time_period('b33.plain');
 ERROR:  must be owner of table b33.plain
-CONTEXT:  PL/pgSQL function periods._require_table_owner(regclass) line 13 at RAISE
-SQL function "_serialize" statement 2
-SQL statement "SELECT periods._serialize(table_class)"
-PL/pgSQL function periods.add_system_time_period(regclass,name,name,name,name,name,name,name,name[]) line 32 at PERFORM
 SELECT periods.add_system_versioning('b33.plain');
 ERROR:  must be owner of table b33.plain
-CONTEXT:  PL/pgSQL function periods._require_table_owner(regclass) line 13 at RAISE
-SQL function "_serialize" statement 2
-SQL statement "SELECT periods._serialize(table_class)"
-PL/pgSQL function periods.add_system_versioning(regclass,name,name,name,name,name,name) line 20 at PERFORM
 SELECT periods.set_system_time_period_excluded_columns('b33.versioned', ARRAY['val']);
 ERROR:  must be owner of table b33.versioned
-CONTEXT:  PL/pgSQL function periods._require_table_owner(regclass) line 13 at RAISE
-SQL function "_serialize" statement 2
-SQL statement "SELECT periods._serialize(table_name)"
-PL/pgSQL function periods.set_system_time_period_excluded_columns(regclass,name[]) line 9 at PERFORM
 SELECT periods.drop_system_versioning('b33.versioned', drop_behavior => 'CASCADE', purge => true);
 ERROR:  must be owner of table b33.versioned
-CONTEXT:  PL/pgSQL function periods._require_table_owner(regclass) line 13 at RAISE
-SQL function "_serialize" statement 2
-SQL statement "SELECT periods._serialize(table_name)"
-PL/pgSQL function periods.drop_system_versioning(regclass,periods.drop_behavior,boolean) line 12 at PERFORM
 SELECT periods.drop_system_time_period('b33.versioned', drop_behavior => 'CASCADE', purge => true);
 ERROR:  must be owner of table b33.versioned
-CONTEXT:  PL/pgSQL function periods._require_table_owner(regclass) line 13 at RAISE
-SQL function "_serialize" statement 2
-SQL statement "SELECT periods._serialize(table_name)"
-PL/pgSQL function periods.drop_system_time_period(regclass,periods.drop_behavior,boolean) line 15 at PERFORM
 /* add_system_versioning() adopts a matching history table and reassigns its owner. */
 CREATE TABLE b33a.base (id integer PRIMARY KEY, val text);
 SELECT periods.add_system_time_period('b33a.base');
@@ -775,9 +750,6 @@ SELECT periods.add_system_time_period('b33a.base');
 
 SELECT periods.add_system_versioning('b33a.base', 'spoils');
 ERROR:  must be owner of table b33a.spoils
-CONTEXT:  PL/pgSQL function periods._require_table_owner(regclass) line 13 at RAISE
-SQL statement "SELECT periods._require_table_owner(history_table_id::regclass)"
-PL/pgSQL function periods.add_system_versioning(regclass,name,name,name,name,name,name) line 105 at PERFORM
 SELECT relowner::regrole AS spoils_owner
 FROM pg_catalog.pg_class WHERE oid = 'b33a.spoils'::regclass;
  spoils_owner 
@@ -790,10 +762,6 @@ RESET SESSION AUTHORIZATION;
 SET ROLE b33_attacker;
 SELECT periods.add_system_time_period('b33.plain');
 ERROR:  must be owner of table b33.plain
-CONTEXT:  PL/pgSQL function periods._require_table_owner(regclass) line 13 at RAISE
-SQL function "_serialize" statement 2
-SQL statement "SELECT periods._serialize(table_class)"
-PL/pgSQL function periods.add_system_time_period(regclass,name,name,name,name,name,name,name,name[]) line 32 at PERFORM
 RESET ROLE;
 /* What must keep working: a member of the owning role may do all of it. */
 GRANT b33_victim TO b33_attacker;

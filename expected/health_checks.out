@@ -1,10 +1,11 @@
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
 /* Run tests as unprivileged user */
 SET ROLE TO periods_unprivileged_user;
 /* Ensure tables with periods are persistent */
 CREATE UNLOGGED TABLE log (id bigint);
 SELECT periods.add_system_time_period('log'); -- fails
 ERROR:  table "public.log" must be persistent
-CONTEXT:  PL/pgSQL function periods.add_system_time_period(regclass,name,name,name,name,name,name,name,name[]) line 69 at RAISE
 ALTER TABLE log SET LOGGED;
 SELECT periods.add_system_time_period('log'); -- passes
  add_system_time_period 
@@ -14,7 +15,6 @@ SELECT periods.add_system_time_period('log'); -- passes
 
 ALTER TABLE log SET UNLOGGED; -- fails
 ERROR:  table "public.log" must remain persistent because it has periods
-CONTEXT:  PL/pgSQL function periods.health_checks() line 14 at RAISE
 SELECT periods.add_system_versioning('log');
 NOTICE:  history table "public.log_history" created for "public.log", be sure to index it properly
  add_system_versioning 
@@ -24,7 +24,6 @@ NOTICE:  history table "public.log_history" created for "public.log", be sure to
 
 ALTER TABLE log_history SET UNLOGGED; -- fails
 ERROR:  history table "public.log_history" must remain persistent because it is used in SYSTEM VERSIONING
-CONTEXT:  PL/pgSQL function periods.health_checks() line 25 at RAISE
 SELECT periods.drop_system_versioning('log', purge => true);
  drop_system_versioning 
 ------------------------

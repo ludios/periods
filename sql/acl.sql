@@ -1,3 +1,6 @@
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
+
 /* Tests for access control on the history tables */
 
 CREATE ROLE periods_acl_1;

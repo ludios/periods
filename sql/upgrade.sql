@@ -3,6 +3,9 @@
  * installs its own.
  */
 
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
+
 /* Everything about an extension that ALTER EXTENSION UPDATE must get right */
 CREATE VIEW extension_contents AS
     WITH member (classid, objid) AS (
@@ -64,7 +67,6 @@ INSERT INTO upg (id, val) VALUES (1, 'before');
 UPDATE upg SET val = 'before, updated';
 
 /* The upgrade must refuse to drop anything that is in use */
-\set SHOW_CONTEXT never
 CREATE EXTENSION btree_gist;
 CREATE TABLE app (id integer, s integer, e integer);
 SELECT periods.add_period('app', 'p', 's', 'e');
@@ -80,7 +82,6 @@ ALTER EXTENSION periods UPDATE; -- fails
 DROP VIEW app_view;
 DROP TABLE app;
 SELECT extversion FROM pg_extension WHERE extname = 'periods';
-\unset SHOW_CONTEXT
 
 ALTER EXTENSION periods UPDATE;
 SELECT extversion FROM pg_extension WHERE extname = 'periods';

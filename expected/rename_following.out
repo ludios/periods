@@ -1,3 +1,5 @@
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
 /* Run tests as unprivileged user */
 SET ROLE TO periods_unprivileged_user;
 /*
@@ -56,7 +58,6 @@ TABLE periods.system_time_periods;
 
 ALTER TABLE rename_test RENAME col3 TO "COLUMN3"; -- fails
 ERROR:  cannot drop or rename column "col3" on table "public.rename_test" because it is excluded from SYSTEM VERSIONING
-CONTEXT:  PL/pgSQL function periods.rename_following() line 121 at RAISE
 ALTER TABLE rename_test RENAME CONSTRAINT rename_test_e_infinity_check TO inf_check;
 ALTER TRIGGER rename_test_system_time_generated_always ON rename_test RENAME TO generated_always;
 ALTER TRIGGER rename_test_system_time_write_history ON rename_test RENAME TO write_history;
@@ -77,16 +78,12 @@ NOTICE:  history table "public.rename_test_history" created for "public.rename_t
 
 ALTER FUNCTION rename_test__as_of(timestamp with time zone) RENAME TO bumble_bee;
 ERROR:  cannot drop or rename function "public.rename_test__as_of(timestamp with time zone)" because it is used in SYSTEM VERSIONING for table "public.rename_test"
-CONTEXT:  PL/pgSQL function periods.health_checks() line 39 at RAISE
 ALTER FUNCTION rename_test__between(timestamp with time zone, timestamp with time zone) RENAME TO bumble_bee;
 ERROR:  cannot drop or rename function "public.rename_test__between(timestamp with time zone,timestamp with time zone)" because it is used in SYSTEM VERSIONING for table "public.rename_test"
-CONTEXT:  PL/pgSQL function periods.health_checks() line 39 at RAISE
 ALTER FUNCTION rename_test__between_symmetric(timestamp with time zone, timestamp with time zone) RENAME TO bumble_bee;
 ERROR:  cannot drop or rename function "public.rename_test__between_symmetric(timestamp with time zone,timestamp with time zone)" because it is used in SYSTEM VERSIONING for table "public.rename_test"
-CONTEXT:  PL/pgSQL function periods.health_checks() line 39 at RAISE
 ALTER FUNCTION rename_test__from_to(timestamp with time zone, timestamp with time zone) RENAME TO bumble_bee;
 ERROR:  cannot drop or rename function "public.rename_test__from_to(timestamp with time zone,timestamp with time zone)" because it is used in SYSTEM VERSIONING for table "public.rename_test"
-CONTEXT:  PL/pgSQL function periods.health_checks() line 39 at RAISE
 SELECT periods.drop_system_versioning('rename_test', purge => true);
  drop_system_versioning 
 ------------------------

@@ -2,6 +2,8 @@
  * Upgrade from 7.0.0.  This runs after the extension was uninstalled, and
  * installs its own.
  */
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
 /* Everything about an extension that ALTER EXTENSION UPDATE must get right */
 CREATE VIEW extension_contents AS
     WITH member (classid, objid) AS (
@@ -71,7 +73,6 @@ NOTICE:  history table "public.upg_history" created for "public.upg", be sure to
 INSERT INTO upg (id, val) VALUES (1, 'before');
 UPDATE upg SET val = 'before, updated';
 /* The upgrade must refuse to drop anything that is in use */
-\set SHOW_CONTEXT never
 CREATE EXTENSION btree_gist;
 CREATE TABLE app (id integer, s integer, e integer);
 SELECT periods.add_period('app', 'p', 's', 'e');
@@ -126,7 +127,6 @@ SELECT extversion FROM pg_extension WHERE extname = 'periods';
  7.0.0
 (1 row)
 
-\unset SHOW_CONTEXT
 ALTER EXTENSION periods UPDATE;
 SELECT extversion FROM pg_extension WHERE extname = 'periods';
  extversion 
@@ -146,7 +146,6 @@ SELECT id, val FROM upg_with_history ORDER BY system_time_start;
 
 ALTER TABLE upg DROP CONSTRAINT upg_system_time_check; -- fails
 ERROR:  cannot drop constraint "upg_system_time_check" on table "public.upg" because it is used in period "system_time"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 167 at RAISE
 SELECT periods.drop_system_versioning('upg');
  drop_system_versioning 
 ------------------------

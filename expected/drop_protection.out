@@ -1,3 +1,5 @@
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
 /* Run tests as unprivileged user */
 SET ROLE TO periods_unprivileged_user;
 /* Make sure nobody drops the objects we keep track of in our catalogs. */
@@ -14,28 +16,20 @@ SELECT periods.add_system_time_period('dp', excluded_column_names => ARRAY['x'])
 
 ALTER TABLE dp DROP COLUMN x; -- fails
 ERROR:  cannot drop or rename column "x" on table "public.dp" because it is excluded from SYSTEM VERSIONING
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 111 at RAISE
 ALTER TABLE dp DROP COLUMN system_time_start; -- fails
 ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in period "system_time"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 167 at RAISE
 ALTER TABLE dp DROP COLUMN system_time_end; -- fails
 ERROR:  cannot drop constraint "dp_system_time_end_infinity_check" on table "public.dp" because it is used in SYSTEM_TIME period
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 59 at RAISE
 ALTER TABLE dp DROP CONSTRAINT dp_system_time_check; -- fails
 ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in period "system_time"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 167 at RAISE
 ALTER TABLE dp DROP CONSTRAINT dp_system_time_end_infinity_check; -- fails
 ERROR:  cannot drop constraint "dp_system_time_end_infinity_check" on table "public.dp" because it is used in SYSTEM_TIME period
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 59 at RAISE
 DROP TRIGGER dp_system_time_generated_always ON dp; -- fails
 ERROR:  cannot drop trigger "dp_system_time_generated_always" on table "public.dp" because it is used in SYSTEM_TIME period
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 71 at RAISE
 DROP TRIGGER dp_system_time_write_history ON dp; -- fails
 ERROR:  cannot drop trigger "dp_system_time_write_history" on table "public.dp" because it is used in SYSTEM_TIME period
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 83 at RAISE
 DROP TRIGGER dp_truncate ON dp; -- fails
 ERROR:  cannot drop trigger "dp_truncate" on table "public.dp" because it is used in SYSTEM_TIME period
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 95 at RAISE
 /* system_versioning */
 SELECT periods.add_system_versioning('dp');
 NOTICE:  history table "public.dp_history" created for "public.dp", be sure to index it properly
@@ -54,7 +48,6 @@ drop cascades to function dp__between(timestamp with time zone,timestamp with ti
 drop cascades to function dp__between_symmetric(timestamp with time zone,timestamp with time zone)
 drop cascades to function dp__from_to(timestamp with time zone,timestamp with time zone)
 ERROR:  cannot drop table "public.dp_history" because it is used in SYSTEM VERSIONING for table "public.dp"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 127 at RAISE
 DROP VIEW dp_with_history CASCADE;
 NOTICE:  drop cascades to 4 other objects
 DETAIL:  drop cascades to function dp__as_of(timestamp with time zone)
@@ -62,19 +55,14 @@ drop cascades to function dp__between(timestamp with time zone,timestamp with ti
 drop cascades to function dp__between_symmetric(timestamp with time zone,timestamp with time zone)
 drop cascades to function dp__from_to(timestamp with time zone,timestamp with time zone)
 ERROR:  cannot drop view "public.dp_with_history" because it is used in SYSTEM VERSIONING for table "public.dp"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 139 at RAISE
 DROP FUNCTION dp__as_of(timestamp with time zone);
 ERROR:  cannot drop function "public.dp__as_of(timestamp with time zone)" because it is used in SYSTEM VERSIONING for table "public.dp"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 151 at RAISE
 DROP FUNCTION dp__between(timestamp with time zone,timestamp with time zone);
 ERROR:  cannot drop function "public.dp__between(timestamp with time zone,timestamp with time zone)" because it is used in SYSTEM VERSIONING for table "public.dp"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 151 at RAISE
 DROP FUNCTION dp__between_symmetric(timestamp with time zone,timestamp with time zone);
 ERROR:  cannot drop function "public.dp__between_symmetric(timestamp with time zone,timestamp with time zone)" because it is used in SYSTEM VERSIONING for table "public.dp"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 151 at RAISE
 DROP FUNCTION dp__from_to(timestamp with time zone,timestamp with time zone);
 ERROR:  cannot drop function "public.dp__from_to(timestamp with time zone,timestamp with time zone)" because it is used in SYSTEM VERSIONING for table "public.dp"
-CONTEXT:  PL/pgSQL function periods.drop_protection() line 151 at RAISE
 SELECT periods.drop_system_versioning('dp', purge => true);
  drop_system_versioning 
 ------------------------

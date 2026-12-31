@@ -1,3 +1,6 @@
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
+
 /* Run tests as unprivileged user */
 SET ROLE TO periods_unprivileged_user;
 

@@ -1,3 +1,5 @@
+/* Leave out CONTEXT, which has line numbers of our functions */
+\set SHOW_CONTEXT never
 /* Run tests as unprivileged user */
 SET ROLE TO periods_unprivileged_user;
 /* SYSTEM_TIME with date */
@@ -225,7 +227,6 @@ NOTICE:  history table "public.nested_history" created for "public.nested", be s
 
 SELECT periods.add_system_time_period('nested_history', 'start2', 'end2'); -- fails
 ERROR:  history tables for SYSTEM VERSIONING cannot have periods
-CONTEXT:  PL/pgSQL function periods.add_system_time_period(regclass,name,name,name,name,name,name,name,name[]) line 43 at RAISE
 SELECT periods.drop_system_versioning('nested', drop_behavior => 'CASCADE', purge => true);
  drop_system_versioning 
 ------------------------
