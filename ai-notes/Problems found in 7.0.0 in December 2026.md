@@ -16,7 +16,7 @@ The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-1
 
 ## What was checked and is fine
 
-As of 131d44b2600d, on 18.7 unless an entry says otherwise:
+As of 131d44b2600d, on 18.7 unless an entry says otherwise. After that, `periods.c` didn't change up to ce157c6f4ef6, but the SQL did, so everything except the comparison with `--enable-cassert`, the old SQL with the new `periods.so`, and `pg_upgrade` from 17 to 18 was repeated at ce157c6f4ef6:
 
 - The regression and isolation tests, also on 18.7 with `--enable-cassert` and on 19.0.
 - With `--enable-cassert`: concurrent INSERT ... ON CONFLICT, MERGE, UPDATE, DELETE and savepoints, compared with a separate audit trigger: all expected history rows were there, with the right values, and there were no others. The same without it, while the extension was upgraded from 7.0.0 to 8.0.0.
