@@ -52,11 +52,15 @@ ALTER TABLE same_columns_history ADD COLUMN extra text;
 SELECT periods.add_system_versioning('same_columns');
 COMMIT;
 
-/* Its triggers must be enabled */
+/* Its triggers must be enabled, and mustn't be replaced */
 ALTER TABLE same_columns DISABLE TRIGGER same_columns_system_time_write_history; -- fails
 ALTER TABLE same_columns DISABLE TRIGGER USER; -- fails
 ALTER TABLE same_columns ENABLE REPLICA TRIGGER same_columns_truncate; -- fails
 ALTER TABLE same_columns ENABLE ALWAYS TRIGGER same_columns_truncate;
+CREATE OR REPLACE TRIGGER same_columns_system_time_write_history AFTER INSERT OR UPDATE OR DELETE ON same_columns
+    FOR EACH ROW WHEN (false) EXECUTE FUNCTION periods.write_history(); -- fails
+CREATE OR REPLACE TRIGGER same_columns_truncate AFTER TRUNCATE ON same_columns
+    FOR EACH STATEMENT EXECUTE FUNCTION suppress_redundant_updates_trigger(); -- fails
 CREATE TRIGGER other BEFORE UPDATE ON same_columns FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger();
 ALTER TABLE same_columns DISABLE TRIGGER other;
 BEGIN;
@@ -65,11 +69,13 @@ ALTER TABLE same_columns DISABLE TRIGGER USER;
 SELECT periods.add_system_versioning('same_columns'); -- fails
 ROLLBACK;
 
-/* A table that has such a problem already doesn't affect commands on other tables */
+/* A table that has such a problem already doesn't affect commands on an unrelated table */
 RESET ROLE;
 SET event_triggers TO off;
 ALTER TABLE same_columns ADD COLUMN unnoticed text;
+DROP TRIGGER same_columns_truncate ON same_columns;
 RESET event_triggers;
+SELECT periods._versioning_problems(ARRAY['same_columns', 'same_columns_history']::regclass[]);
 SET ROLE TO periods_unprivileged_user;
 CREATE TABLE unrelated (id integer);
 ALTER TABLE unrelated ADD COLUMN val text;

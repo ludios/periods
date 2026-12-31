@@ -87,6 +87,7 @@ FROM (
     SELECT a.attname
     FROM pg_catalog.pg_attribute AS a
     WHERE a.attrelid IN ($1, $2)
+      AND a.attnum > 0
       AND NOT a.attisdropped
     GROUP BY a.attname, a.atttypid, a.atttypmod, a.attcollation
     HAVING count(*) = 1
@@ -109,16 +110,26 @@ WHERE sv.table_name = ANY (table_names)
 
 UNION ALL
 
-/* A trigger is enabled in normal sessions if tgenabled is "O" (the default) or "A" (always) */
-SELECT format('trigger "%s" on table "%s" must be enabled because it is used in SYSTEM VERSIONING',
-              t.tgname, sv.table_name)
+/*
+ * CREATE OR REPLACE TRIGGER can have changed what a trigger does, so compare its
+ * definition instead of looking for its name.  A trigger is enabled in normal
+ * sessions if tgenabled is "O" (the default) or "A" (always).
+ */
+SELECT format('table "%s" must have this trigger enabled because it has SYSTEM VERSIONING: %s',
+              sv.table_name, d.definition)
 FROM periods.system_versioning AS sv
-JOIN periods.system_time_periods AS stp ON stp.table_name = sv.table_name
-JOIN pg_catalog.pg_trigger AS t
-        ON t.tgrelid = sv.table_name
-       AND t.tgname IN (stp.generated_always_trigger, stp.write_history_trigger, stp.truncate_trigger)
+CROSS JOIN (VALUES
+    ('BEFORE INSERT OR UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION periods.generated_always_as_row_start_end()'),
+    ('AFTER INSERT OR DELETE OR UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION periods.write_history()'),
+    ('AFTER TRUNCATE ON %s FOR EACH STATEMENT EXECUTE FUNCTION periods.truncate_system_versioning()')
+) AS needed (template)
+CROSS JOIN LATERAL format(needed.template, sv.table_name) AS d (definition)
 WHERE sv.table_name = ANY (table_names)
-  AND t.tgenabled NOT IN ('O', 'A')
+  AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_trigger AS t
+        WHERE t.tgrelid = sv.table_name
+          AND t.tgenabled IN ('O', 'A')
+          AND pg_catalog.pg_get_triggerdef(t.oid) = format('CREATE TRIGGER %I %s', t.tgname, d.definition))
 ORDER BY 1;
 $function$;
 
@@ -1467,9 +1478,11 @@ BEGIN
     FOR problem IN
         WITH RECURSIVE
         altered (table_id) AS (
-            SELECT ddl.objid
+            SELECT coalesce(t.tgrelid, ddl.objid)
             FROM pg_catalog.pg_event_trigger_ddl_commands() AS ddl
-            WHERE ddl.classid = 'pg_catalog.pg_class'::regclass
+            LEFT JOIN pg_catalog.pg_trigger AS t
+                    ON ddl.classid = 'pg_catalog.pg_trigger'::regclass AND t.oid = ddl.objid
+            WHERE ddl.classid IN ('pg_catalog.pg_class'::regclass, 'pg_catalog.pg_trigger'::regclass)
             UNION
             SELECT i.inhrelid
             FROM altered AS a
