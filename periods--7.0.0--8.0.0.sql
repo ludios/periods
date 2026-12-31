@@ -1469,9 +1469,10 @@ BEGIN
 
     /*
      * Reject a command after which the history would be incomplete.  Look only at
-     * the tables that the command altered, and those that inherit from them.
-     * Another table can have had such a problem since before version 8.0.0, and
-     * that must not make every command fail.
+     * the tables that the command is about, those that inherit from them, and
+     * those that were created with OF and the composite type that the command is
+     * about.  Another table can have had such a problem since before version
+     * 8.0.0, and that must not make every command fail.
      */
     FOR problem IN
         WITH RECURSIVE
@@ -1489,8 +1490,10 @@ BEGIN
         SELECT periods._versioning_problems(ARRAY(
             SELECT sv.table_name
             FROM periods.system_versioning AS sv
-            WHERE sv.table_name IN (TABLE altered)
-               OR sv.history_table_name IN (TABLE altered)))
+            JOIN pg_catalog.pg_class AS c ON c.oid IN (sv.table_name, sv.history_table_name)
+            LEFT JOIN pg_catalog.pg_type AS ty ON ty.oid = c.reloftype
+            WHERE c.oid IN (TABLE altered)
+               OR ty.typrelid IN (TABLE altered)))
     LOOP
         RAISE EXCEPTION '%', problem
             USING HINT = 'In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().';

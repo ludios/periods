@@ -117,7 +117,37 @@ SELECT periods.add_system_versioning('same_columns');
 (1 row)
 
 COMMIT;
-/* Its triggers must be enabled, and mustn't be replaced */
+/* The columns of a typed table can change together with its type */
+CREATE TYPE typed_row AS (id integer, val text, system_time_start timestamptz, system_time_end timestamptz);
+CREATE TABLE typed OF typed_row;
+SELECT periods.add_system_time_period('typed');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('typed');
+NOTICE:  history table "public.typed_history" created for "public.typed", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+ALTER TYPE typed_row ADD ATTRIBUTE extra text CASCADE; -- fails
+ERROR:  table "public.typed" and its history table "public.typed_history" must have the same columns, but these differ: extra
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
+ALTER TYPE typed_row RENAME ATTRIBUTE val TO value CASCADE; -- fails
+ERROR:  table "public.typed" and its history table "public.typed_history" must have the same columns, but these differ: val, value
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
+SELECT periods.drop_system_time_period('typed', 'CASCADE', true);
+ drop_system_time_period 
+-------------------------
+ t
+(1 row)
+
+DROP TABLE typed;
+DROP TYPE typed_row;
+/* The triggers must be enabled, and mustn't be replaced */
 ALTER TABLE same_columns DISABLE TRIGGER same_columns_system_time_write_history; -- fails
 ERROR:  table "public.same_columns" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER INSERT OR DELETE OR UPDATE ON public.same_columns FOR EACH ROW EXECUTE FUNCTION periods.write_history()
 HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().

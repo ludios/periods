@@ -52,7 +52,18 @@ ALTER TABLE same_columns_history ADD COLUMN extra text;
 SELECT periods.add_system_versioning('same_columns');
 COMMIT;
 
-/* Its triggers must be enabled, and mustn't be replaced */
+/* The columns of a typed table can change together with its type */
+CREATE TYPE typed_row AS (id integer, val text, system_time_start timestamptz, system_time_end timestamptz);
+CREATE TABLE typed OF typed_row;
+SELECT periods.add_system_time_period('typed');
+SELECT periods.add_system_versioning('typed');
+ALTER TYPE typed_row ADD ATTRIBUTE extra text CASCADE; -- fails
+ALTER TYPE typed_row RENAME ATTRIBUTE val TO value CASCADE; -- fails
+SELECT periods.drop_system_time_period('typed', 'CASCADE', true);
+DROP TABLE typed;
+DROP TYPE typed_row;
+
+/* The triggers must be enabled, and mustn't be replaced */
 ALTER TABLE same_columns DISABLE TRIGGER same_columns_system_time_write_history; -- fails
 ALTER TABLE same_columns DISABLE TRIGGER USER; -- fails
 ALTER TABLE same_columns ENABLE REPLICA TRIGGER same_columns_truncate; -- fails
