@@ -17,10 +17,16 @@ The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-1
 
 ## What was checked and is fine
 
-As of e124efa61ed3, on 18.7 unless an entry says otherwise:
+As of 131d44b2600d, on 18.7 unless an entry says otherwise:
 
 - The regression and isolation tests, also on 18.7 with `--enable-cassert` and on 19.0.
 - With `--enable-cassert`: concurrent INSERT ... ON CONFLICT, MERGE, UPDATE, DELETE and savepoints, compared with a separate audit trigger: all expected history rows were there, with the right values, and there were no others. The same without it, while the extension was upgraded from 7.0.0 to 8.0.0.
-- Upgrades of populated databases from 1.2 and 7.0.0, the old SQL with the new `periods.so`, and `pg_upgrade` from 17 to 18.
+- Upgrades of populated databases from 1.2 and 7.0.0, the old SQL with the new `periods.so`, `pg_upgrade` from 17 to 18 with 7.0.0, and from 18 to 19 with 8.0.0.
 - Restoring dumps of 8.0.0 with event triggers on (also on 19.0), as plain SQL, with `pg_restore`, `pg_restore -1` and `pg_restore -j8`, and dumps of 1.2 and 7.0.0 as the README says.
-- Writes to a versioned table take 8 to 28% fewer instructions than in b14b01734cf3, before the history was written without SPI.
+- Writes to a versioned table took 8 to 28% fewer instructions in 8cb8ed2170c9 than in b14b01734cf3, before the history was written without SPI.
+
+## Decisions about 8.0.0 that reviewers will question
+
+- `health_checks()` recognizes a restore by two settings that any role can change, and then neither checks nor repairs the privileges of history objects. Repairing them during `pg_restore --jobs` doesn't work: several sessions grant privileges on the history objects of the same table at once, and a concurrent repair fails or removes what the dump granted. Whoever abuses this has to own the table, and could remove its SYSTEM VERSIONING anyway. The next DDL command in a normal session repairs everything. The README describes it.
+- Statement-level `INSERT` triggers and rules on a history table don't run, because `InsertIntoHistory()` doesn't use an `INSERT` statement. The owner of the table has only `SELECT` on it, and nobody else may run the owner's functions.
+- Each DDL command compares the history objects of all versioned tables with their tables, instead of only those that it names. This also finds changes that event triggers don't report, such as `DROP OWNED`. With 200 versioned tables, a `CREATE TEMP TABLE` takes about 30 ms.
