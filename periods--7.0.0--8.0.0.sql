@@ -1097,14 +1097,15 @@ BEGIN
         RETURN false;
     END IF;
 
-    IF drop_behavior IS DISTINCT FROM 'CASCADE' THEN
-        /* Check for SYSTEM VERSIONING */
-        IF EXISTS (
-            SELECT FROM periods.system_versioning AS sv
-            WHERE (sv.table_name, sv.period_name) = (table_name, period_name))
-        THEN
+    /* SYSTEM VERSIONING needs the period, so it must go first */
+    IF EXISTS (
+        SELECT FROM periods.system_versioning AS sv
+        WHERE (sv.table_name, sv.period_name) = (table_name, period_name))
+    THEN
+        IF drop_behavior IS DISTINCT FROM 'CASCADE' THEN
             RAISE EXCEPTION 'table % has SYSTEM VERSIONING', table_name;
         END IF;
+        PERFORM periods._drop_system_versioning(caller, table_name, drop_behavior, purge);
     END IF;
 
     /* Get rid of the triggers */
@@ -1117,19 +1118,6 @@ BEGIN
         EXECUTE format('DROP TRIGGER IF EXISTS %I ON %s', system_time_period_row.generated_always_trigger, table_name);
         EXECUTE format('DROP TRIGGER IF EXISTS %I ON %s', system_time_period_row.write_history_trigger, table_name);
         EXECUTE format('DROP TRIGGER IF EXISTS %I ON %s', system_time_period_row.truncate_trigger, table_name);
-    END IF;
-
-    IF drop_behavior = 'CASCADE' THEN
-        /*
-         * Save ourselves the NOTICE if this table doesn't have SYSTEM
-         * VERSIONING.
-         */
-        IF EXISTS (
-            SELECT FROM periods.system_versioning AS sv
-            WHERE (sv.table_name, sv.period_name) = (table_name, period_name))
-        THEN
-            PERFORM periods._drop_system_versioning(caller, table_name, drop_behavior, purge);
-        END IF;
     END IF;
 
     /* Remove from catalog */
