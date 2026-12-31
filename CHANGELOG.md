@@ -42,6 +42,10 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - Rules and statement-level `INSERT` triggers on a history table no longer
     apply when an `UPDATE` or `DELETE` writes to it.  Row-level triggers do.
 
+  - The commands with which the extension keeps the owner, privileges and
+    row-level security of history objects in step with their table don't fire
+    event triggers.
+
   - A history table must be a regular table.  `add_system_versioning()` demands
     that since 7.0.0.  If a database still uses a partitioned history table that
     an older version accepted, `UPDATE` and `DELETE` on its table fail as soon as
@@ -49,11 +53,11 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
 
 ### Security
 
-  - The triggers, constraints and index expressions of a history table run with
-    the privileges of its owner when a row is added to it, and when it is
-    truncated together with its table.  Previously, they ran with those of the
-    extension's owner.  So any role that could create a table could become
-    superuser.
+  - When the extension adds a row to a history table, the functions in the
+    triggers, constraints and indexes of that table run as its owner, unless they
+    are `SECURITY DEFINER`.  So do its `TRUNCATE` triggers when it is truncated
+    together with its table.  Previously, they ran as the extension's owner.  So
+    any role that could create a table could become superuser.
 
   - `add_system_time_period()` changes the columns of a table with the privileges
     of the table's owner.  Previously, it did that with those of the extension's
@@ -85,8 +89,8 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
 
 ### Fixed
 
-  - A `GRANT` or `REVOKE` no longer fails because of a table that it isn't about.
-    That happened, for example, after a `GRANT SELECT` on a table with SYSTEM
+  - A `GRANT` or `REVOKE` no longer fails because of the privileges on a table
+    that it isn't about.  That happened, for example, after a `GRANT SELECT` on a table with SYSTEM
     VERSIONING to a superuser, or to a role that could read the table already
     through another role.  The privileges on the history objects now follow
     those on the table exactly, also after `DROP OWNED`.

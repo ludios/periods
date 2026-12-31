@@ -14,7 +14,7 @@ on tables the extension instruments); one-time DDL such as
 | `plain_update`      | 1        | control, update path. |
 | `v_insert_single`   | 1        | SYSTEM_TIME + versioning: `generated_always_as_row_start_end()` + `write_history()` per row.  Isolates the §3.2 `search_path` pin on the two C triggers (no history INSERT happens on this path). |
 | `v_insert_batch1k`  | 1000     | same, amplified; per-row µs = txn latency in ms. |
-| `v_update_single`   | 1        | update on a versioned table: pin + `OnlyExcludedColumnsChanged()` + history INSERT (`insert_into_history()`, whose plan cache 1.2 rebuilt and leaked every call — expect 7.0.0 *faster* here). |
+| `v_update_single`   | 1        | update on a versioned table: pin + `OnlyExcludedColumnsChanged()` + writing a history row.  1.2 planned an `INSERT` for each row and leaked the plan, 7.0.0 cached the plan, and 8.0.0 inserts without one (`InsertIntoHistory()`), so expect each to be faster than the one before. |
 | `v_update_batch1k`  | 1000     | same, amplified, rolled back. |
 | `v_delete_batch1k`  | 1000     | delete on a versioned table: pin + history INSERT; no `OnlyExcludedColumnsChanged()`. |
 | `v_update_excl`     | 1        | update touching only an excluded column: `write_history()` returns right after `OnlyExcludedColumnsChanged()`, isolating that query's added join (sol T2) + the pin, with no history INSERT confound. |
@@ -57,6 +57,8 @@ writes `results.csv`, and prints a median-latency summary via
 
 - Δ% is the change in median latency of side B relative to side A; positive
   means B is slower.
-- `v_update_*`/`v_delete_*` mix three effects: the §3.2 pin (regression), the
-  sol T2 join (regression), and the §4.1 plan-cache fix (improvement).  Use
-  `v_insert_*` for the pin alone and `v_update_excl` for pin + T2 join.
+- `v_update_*`/`v_delete_*` mix several effects.  Compared with 1.2, 7.0.0 has
+  the §3.2 pin (regression), the sol T2 join (regression), and the §4.1
+  plan-cache fix (improvement), and 8.0.0 also inserts history rows without an
+  `INSERT` statement (improvement).  Use `v_insert_*` for the pin alone and
+  `v_update_excl` for pin + T2 join.

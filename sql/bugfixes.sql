@@ -11,8 +11,8 @@
 SET ROLE TO periods_unprivileged_user;
 
 /*
- * §4.1: write_history() kept a plan for each history table, and ran a stale
- * one after the history table had changed both schema and name.
+ * §4.1: In version 1.2, write_history() kept a plan for each history table, and
+ * ran a stale one after the history table had changed both schema and name.
  */
 
 CREATE TABLE pc_leak (id integer PRIMARY KEY, val integer);

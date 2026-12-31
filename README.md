@@ -144,8 +144,8 @@ We use a separate history table for this. You can create the history
 table yourself and instruct the extension to use it if you want to do
 things like choose its storage parameters. It must be a regular table
 (not a partitioned one) with the same columns. Its row-level triggers
-fire for each row that the extension adds, with the privileges of its
-owner. Its rules and its statement-level `INSERT` triggers don’t apply.
+fire for each row that the extension adds, and run as its owner (unless
+their function is `SECURITY DEFINER`). Its rules and its statement-level `INSERT` triggers don’t apply.
 
 ## Temporal querying
 
@@ -235,7 +235,17 @@ verify this.
 ## Restoring a dump
 
 Restore a dump into an empty database, as a superuser. A dump of a
-database with version 8.0.0 doesn’t need anything special.
+database with version 8.0.0 doesn’t need anything special, unless you
+use the option `--enable-row-security`. In that case, turn event
+triggers off, as shown below.
+
+The extension recognizes a restore by the settings `check_function_bodies`
+and `row_security`, which `pg_dump` and `pg_restore` both turn off. As
+long as both are off in a session, changes to the owner, the privileges
+and the row-level security of a table don’t reach its history objects,
+and `GRANT` on these isn’t checked. The next DDL command in any other
+session corrects that. So don’t make such changes in a session that has
+just run a dump, or in a script that begins with those settings.
 
 A dump of a database with an older version contains tables which version
 8.0.0 doesn’t have. First create the extension in the empty database

@@ -889,8 +889,8 @@ END;
 $function$;
 
 /*
- * Change which columns are excluded from a table's SYSTEM_TIME period.  Does
- * nothing if the table doesn't have one.
+ * Change which columns are excluded from a table's SYSTEM_TIME period.  If the
+ * table doesn't have one, this only checks the arguments.
  *
  * table_name:            the table.
  * excluded_column_names: see add_system_time_period().

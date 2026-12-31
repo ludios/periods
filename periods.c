@@ -313,7 +313,7 @@ static bool OnlyExcludedColumnsChanged(Relation rel, HeapTuple old_row, HeapTupl
 		 * Do a fairly strict binary comparison of the values.  An AFTER trigger
 		 * can see a value compressed or out of line which is unchanged and
 		 * wasn't stored like that when the BEFORE trigger saw it.  So if the
-		 * stored forms differ, compare what they stand for.
+		 * stored forms differ, compare the uncompressed values.
 		 */
 		if (!datumIsEqual(old_datum, new_datum, attr->attbyval, attr->attlen) &&
 		    !datum_image_eq(old_datum, new_datum, attr->attbyval, attr->attlen)) {
@@ -1047,8 +1047,8 @@ Datum execute_as_owner(PG_FUNCTION_ARGS) {
 }
 
 /*
- * The objects that a GRANT or REVOKE command is about.  With ALL TABLES IN
- * SCHEMA, those are the tables that exist.
+ * The objects that a GRANT or REVOKE command is about.  With ALL ... IN SCHEMA,
+ * those are the objects that exist.
  *
  * Takes a pg_ddl_command.  Returns an array of OIDs, or NULL for any other
  * command.
