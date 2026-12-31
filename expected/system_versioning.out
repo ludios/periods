@@ -285,3 +285,41 @@ TABLE periods.system_time_periods;
 ------------+-------------+---------------------------+--------------------------+-----------------------+------------------+-----------------------
 (0 rows)
 
+/* The history has the values of generated columns, also of those that aren't stored */
+CREATE TABLE sysver_generated (
+    a integer,
+    in_table text GENERATED ALWAYS AS (upper(b)) STORED,
+    b text,
+    computed text GENERATED ALWAYS AS (upper(b) || a) VIRTUAL
+);
+SELECT periods.add_system_time_period('sysver_generated');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('sysver_generated');
+NOTICE:  history table "public.sysver_generated_history" created for "public.sysver_generated", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+INSERT INTO sysver_generated (a, b) VALUES (1, 'one'), (2, NULL);
+UPDATE sysver_generated SET b = 'changed';
+SELECT a, in_table, b, computed FROM sysver_generated_with_history ORDER BY a, b NULLS LAST;
+ a | in_table |    b    | computed 
+---+----------+---------+----------
+ 1 | CHANGED  | changed | CHANGED1
+ 1 | ONE      | one     | ONE1
+ 2 | CHANGED  | changed | CHANGED2
+ 2 |          |         | 
+(4 rows)
+
+SELECT periods.drop_system_versioning('sysver_generated', drop_behavior => 'CASCADE', purge => true);
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+DROP TABLE sysver_generated;

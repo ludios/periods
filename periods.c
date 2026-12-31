@@ -15,6 +15,7 @@
 #include "miscadmin.h"
 #include "nodes/bitmapset.h"
 #include "parser/parse_relation.h"
+#include "rewrite/rewriteHandler.h"
 #include "utils/builtins.h"
 #include "utils/date.h"
 #include "utils/datum.h"
@@ -505,6 +506,32 @@ Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS) {
 }
 
 /*
+ * Compute the value of a virtual generated column, which isn't stored in the
+ * table.
+ *
+ * rel:     the table.
+ * attnum:  the number of the column.
+ * slot:    a row of the table.
+ * estate:  the executor state in which to do it.  The result lives as long.
+ * is_null: gets whether the value is NULL.
+ *
+ * Returns the value.
+ */
+static Datum ComputeVirtualColumn(Relation rel, AttrNumber attnum, TupleTableSlot *slot, EState *estate, bool *is_null) {
+	Expr         *expr     = (Expr *) build_generation_expression(rel, attnum);
+	ExprState    *state    = ExecPrepareExpr(expr, estate);
+	ExprContext  *econtext = GetPerTupleExprContext(estate);
+	MemoryContext oldcxt   = MemoryContextSwitchTo(estate->es_query_cxt);
+	Datum         result;
+
+	econtext->ecxt_scantuple = slot;
+	result = ExecEvalExpr(state, econtext, is_null);
+	MemoryContextSwitchTo(oldcxt);
+
+	return result;
+}
+
+/*
  * Insert a row into a history table.
  *
  * The owner of the table may have given it triggers, constraints and indexes,
@@ -522,6 +549,7 @@ Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS) {
  * end:         the end of the row's validity, to store in that column.
  */
 static void InsertIntoHistory(Relation base_rel, TupleTableSlot *base_slot, Relation history_rel, char *end_name, Datum end) {
+	TupleDesc       base_tupledesc    = RelationGetDescr(base_rel);
 	TupleDesc       history_tupledesc = RelationGetDescr(history_rel);
 	int             end_num           = SPI_fnumber(history_tupledesc, end_name);
 	AttrMap        *map;
@@ -540,7 +568,7 @@ static void InsertIntoHistory(Relation base_rel, TupleTableSlot *base_slot, Rela
 	}
 
 	/* The columns can be at other positions (https://github.com/xocolatl/periods/issues/5) */
-	map = build_attrmap_by_name(RelationGetDescr(base_rel), history_tupledesc, false);
+	map = build_attrmap_by_name(base_tupledesc, history_tupledesc, false);
 
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
 	SetUserIdAndSecContext(history_rel->rd_rel->relowner,
@@ -567,8 +595,15 @@ static void InsertIntoHistory(Relation base_rel, TupleTableSlot *base_slot, Rela
 	for (i = 0; i < history_tupledesc->natts; i++) {
 		AttrNumber base_num = map->attnums[i]; /* 0 if the history table's column was dropped */
 
-		slot->tts_values[i] = base_num == 0 ? (Datum) 0 : base_slot->tts_values[base_num-1];
-		slot->tts_isnull[i] = base_num == 0 ? true      : base_slot->tts_isnull[base_num-1];
+		if (base_num == 0) {
+			slot->tts_values[i] = (Datum) 0;
+			slot->tts_isnull[i] = true;
+		} else if (TupleDescAttr(base_tupledesc, base_num-1)->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL) {
+			slot->tts_values[i] = ComputeVirtualColumn(base_rel, base_num, base_slot, estate, &slot->tts_isnull[i]);
+		} else {
+			slot->tts_values[i] = base_slot->tts_values[base_num-1];
+			slot->tts_isnull[i] = base_slot->tts_isnull[base_num-1];
+		}
 	}
 	slot->tts_values[end_num-1] = end;
 	slot->tts_isnull[end_num-1] = false;

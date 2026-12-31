@@ -66,6 +66,9 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - Renaming the infinity check of a period on `date` or `timestamp` columns no
     longer makes every later `DROP` in the database fail.
 
+  - The history has the values of virtual generated columns.  Previously, they
+    were NULL there.  The upgrade doesn't change existing rows.
+
 ## [7.0.0] – 2026-08-30
 
 New extension SQL version 7.0.0; existing 1.2 installations get the fixes with
