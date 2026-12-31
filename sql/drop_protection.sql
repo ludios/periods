@@ -22,6 +22,24 @@ DROP TRIGGER dp_system_time_generated_always ON dp; -- fails
 DROP TRIGGER dp_system_time_write_history ON dp; -- fails
 DROP TRIGGER dp_truncate ON dp; -- fails
 
+/* Something else with the same name doesn't help */
+ALTER TABLE dp DROP COLUMN system_time_start, ADD CONSTRAINT dp_system_time_check CHECK (id > 0); -- fails
+ALTER TABLE dp DROP CONSTRAINT dp_system_time_check, ADD CONSTRAINT dp_system_time_check CHECK (id > 0); -- fails
+
+/* The same names in other tables aren't protected */
+CREATE TABLE dp_other (x boolean, system_time_start date, CONSTRAINT dp_system_time_check CHECK (x));
+ALTER TABLE dp_other DROP CONSTRAINT dp_system_time_check, DROP COLUMN x, DROP COLUMN system_time_start;
+
+/* If a constraint is missing already, that matters neither to other commands nor when the period is dropped */
+RESET ROLE;
+SET event_triggers TO off;
+ALTER TABLE dp DROP CONSTRAINT dp_system_time_check, DROP CONSTRAINT dp_system_time_end_infinity_check;
+RESET event_triggers;
+SET ROLE TO periods_unprivileged_user;
+DROP TABLE dp_other;
+SELECT periods.drop_system_time_period('dp', purge => true);
+SELECT periods.add_system_time_period('dp', excluded_column_names => ARRAY['x']);
+
 /* system_versioning */
 SELECT periods.add_system_versioning('dp');
 -- Note: The history table is protected by the history view and the history

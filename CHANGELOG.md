@@ -89,8 +89,15 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     with a period.  Previously, even `CREATE TEMP TABLE` waited, and two such
     transactions could deadlock.
 
-  - Renaming the infinity check of a period on `date` or `timestamp` columns no
-    longer makes every later `DROP` in the database fail.
+  - A `DROP` no longer fails because a constraint or trigger of a period is
+    missing that another command dropped.  Previously, that made every `DROP` in
+    the database fail, and the period couldn't be removed either.
+
+  - The start or end column of a period can no longer be dropped by an `ALTER
+    TABLE` that adds a constraint with the same name as the period's.
+
+  - A renamed infinity check of a period on `date` or `timestamp` columns is
+    recognized.
 
   - The history has the values of virtual generated columns.  Previously, they
     were NULL there.  The upgrade doesn't change existing rows.

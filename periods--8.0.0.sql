@@ -1361,10 +1361,10 @@ BEGIN
     RETURNING stp.* INTO system_time_period_row;
 
     IF FOUND AND NOT is_dropped THEN
-        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', table_name, system_time_period_row.infinity_check_constraint);
-        EXECUTE format('DROP TRIGGER %I ON %s', system_time_period_row.generated_always_trigger, table_name);
-        EXECUTE format('DROP TRIGGER %I ON %s', system_time_period_row.write_history_trigger, table_name);
-        EXECUTE format('DROP TRIGGER %I ON %s', system_time_period_row.truncate_trigger, table_name);
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I', table_name, system_time_period_row.infinity_check_constraint);
+        EXECUTE format('DROP TRIGGER IF EXISTS %I ON %s', system_time_period_row.generated_always_trigger, table_name);
+        EXECUTE format('DROP TRIGGER IF EXISTS %I ON %s', system_time_period_row.write_history_trigger, table_name);
+        EXECUTE format('DROP TRIGGER IF EXISTS %I ON %s', system_time_period_row.truncate_trigger, table_name);
     END IF;
 
     IF drop_behavior = 'CASCADE' THEN
@@ -1389,7 +1389,7 @@ BEGIN
      * call already removed this period.
      */
     IF FOUND AND NOT is_dropped AND purge THEN
-        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I',
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I',
             table_name, period_row.bounds_check_constraint);
     END IF;
 
@@ -1414,17 +1414,7 @@ DECLARE
     r record;
     table_name regclass;
 BEGIN
-    /*
-     * This function is called after the fact, so we have to just look to see
-     * if anything is missing in the catalogs if we just store the name and not
-     * a reg* type.
-     */
-
-    ---
-    --- periods
-    ---
-
-    /* If one of our tables is being dropped, remove references to it */
+    /* If one of our tables was dropped, remove references to it */
     FOR table_name IN
         SELECT p.table_name
         FROM periods.periods AS p
@@ -1438,127 +1428,49 @@ BEGIN
     END LOOP;
 
     /*
-     * Complain if the bounds CHECK constraint is missing.  Dropping a column
-     * of the period also drops this constraint, so this rejects that too.
+     * Complain if the command dropped a part of a period.  It doesn't matter
+     * whether it also added something else with the same name.
      * SQL:2016 11.23 SR 6
      */
     FOR r IN
-        SELECT p.table_name, p.period_name, p.bounds_check_constraint
+        SELECT replace(part.object_type, 'table ', '') AS kind, part.name, p.table_name, part.reason
         FROM periods.periods AS p
-        WHERE NOT EXISTS (
-            SELECT FROM pg_catalog.pg_constraint AS c
-            WHERE (c.conrelid, c.conname) = (p.table_name, p.bounds_check_constraint))
-    LOOP
-        RAISE EXCEPTION 'cannot drop constraint "%" on table "%" because it is used in period "%"',
-            r.bounds_check_constraint, r.table_name, r.period_name;
-    END LOOP;
-
-    ---
-    --- system_time_periods
-    ---
-
-    /* Complain if the infinity CHECK constraint is missing. */
-    FOR r IN
-        SELECT p.table_name, p.infinity_check_constraint
-        FROM periods.system_time_periods AS p
-        WHERE NOT EXISTS (
-            SELECT FROM pg_catalog.pg_constraint AS c
-            WHERE (c.conrelid, c.conname) = (p.table_name, p.infinity_check_constraint))
-    LOOP
-        RAISE EXCEPTION 'cannot drop constraint "%" on table "%" because it is used in SYSTEM_TIME period',
-            r.infinity_check_constraint, r.table_name;
-    END LOOP;
-
-    /* Complain if the GENERATED ALWAYS AS ROW START/END trigger is missing. */
-    FOR r IN
-        SELECT p.table_name, p.generated_always_trigger
-        FROM periods.system_time_periods AS p
-        WHERE NOT EXISTS (
-            SELECT FROM pg_catalog.pg_trigger AS t
-            WHERE (t.tgrelid, t.tgname) = (p.table_name, p.generated_always_trigger))
-    LOOP
-        RAISE EXCEPTION 'cannot drop trigger "%" on table "%" because it is used in SYSTEM_TIME period',
-            r.generated_always_trigger, r.table_name;
-    END LOOP;
-
-    /* Complain if the write_history trigger is missing. */
-    FOR r IN
-        SELECT p.table_name, p.write_history_trigger
-        FROM periods.system_time_periods AS p
-        WHERE NOT EXISTS (
-            SELECT FROM pg_catalog.pg_trigger AS t
-            WHERE (t.tgrelid, t.tgname) = (p.table_name, p.write_history_trigger))
-    LOOP
-        RAISE EXCEPTION 'cannot drop trigger "%" on table "%" because it is used in SYSTEM_TIME period',
-            r.write_history_trigger, r.table_name;
-    END LOOP;
-
-    /* Complain if the TRUNCATE trigger is missing. */
-    FOR r IN
-        SELECT p.table_name, p.truncate_trigger
-        FROM periods.system_time_periods AS p
-        WHERE NOT EXISTS (
-            SELECT FROM pg_catalog.pg_trigger AS t
-            WHERE (t.tgrelid, t.tgname) = (p.table_name, p.truncate_trigger))
-    LOOP
-        RAISE EXCEPTION 'cannot drop trigger "%" on table "%" because it is used in SYSTEM_TIME period',
-            r.truncate_trigger, r.table_name;
-    END LOOP;
-
-    /*
-     * We can't reliably find out what a column was renamed to, so just error
-     * out in this case.
-     */
-    FOR r IN
-        SELECT stp.table_name, u.column_name
-        FROM periods.system_time_periods AS stp
-        CROSS JOIN LATERAL unnest(stp.excluded_column_names) AS u (column_name)
-        WHERE NOT EXISTS (
-            SELECT FROM pg_catalog.pg_attribute AS a
-            WHERE (a.attrelid, a.attname) = (stp.table_name, u.column_name))
-    LOOP
-        RAISE EXCEPTION 'cannot drop or rename column "%" on table "%" because it is excluded from SYSTEM VERSIONING',
-            r.column_name, r.table_name;
-    END LOOP;
-
-    ---
-    --- system_versioning
-    ---
-
-    FOR r IN
-        SELECT dobj.object_identity, sv.table_name
-        FROM periods.system_versioning AS sv
+        JOIN periods.system_time_periods AS stp ON (stp.table_name, stp.period_name) = (p.table_name, p.period_name)
+        JOIN pg_catalog.pg_class AS c ON c.oid = p.table_name
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        CROSS JOIN LATERAL (
+            VALUES ('table column',     p.start_column_name,           'used in SYSTEM_TIME period'),
+                   ('table column',     p.end_column_name,             'used in SYSTEM_TIME period'),
+                   ('table constraint', p.bounds_check_constraint,     'used in SYSTEM_TIME period'),
+                   ('table constraint', stp.infinity_check_constraint, 'used in SYSTEM_TIME period'),
+                   ('trigger',          stp.generated_always_trigger,  'used in SYSTEM_TIME period'),
+                   ('trigger',          stp.write_history_trigger,     'used in SYSTEM_TIME period'),
+                   ('trigger',          stp.truncate_trigger,          'used in SYSTEM_TIME period')
+            UNION ALL
+            SELECT 'table column', u.name, 'excluded from SYSTEM VERSIONING'
+            FROM unnest(stp.excluded_column_names) AS u (name)
+        ) AS part (object_type, name, reason)
         JOIN pg_catalog.pg_event_trigger_dropped_objects() WITH ORDINALITY AS dobj
-                ON dobj.objid = sv.history_table_name
-        WHERE dobj.object_type = 'table'
+                ON (dobj.object_type, dobj.address_names) = (part.object_type, ARRAY[n.nspname, c.relname, part.name]::text[])
         ORDER BY dobj.ordinality
     LOOP
-        RAISE EXCEPTION 'cannot drop table "%" because it is used in SYSTEM VERSIONING for table "%"',
-            r.object_identity, r.table_name;
+        RAISE EXCEPTION 'cannot drop % "%" on table "%" because it is %',
+            r.kind, r.name, r.table_name, r.reason;
     END LOOP;
 
+    /* Complain if the command dropped a history object */
     FOR r IN
-        SELECT dobj.object_identity, sv.table_name
+        SELECT dobj.object_type, dobj.object_identity, sv.table_name
         FROM periods.system_versioning AS sv
         JOIN pg_catalog.pg_event_trigger_dropped_objects() WITH ORDINALITY AS dobj
-                ON dobj.objid = sv.view_name
-        WHERE dobj.object_type = 'view'
+                ON (dobj.object_type = 'table' AND dobj.objid = sv.history_table_name)
+                OR (dobj.object_type = 'view'  AND dobj.objid = sv.view_name)
+                OR (dobj.object_type = 'function' AND
+                    dobj.object_identity = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to]))
         ORDER BY dobj.ordinality
     LOOP
-        RAISE EXCEPTION 'cannot drop view "%" because it is used in SYSTEM VERSIONING for table "%"',
-            r.object_identity, r.table_name;
-    END LOOP;
-
-    FOR r IN
-        SELECT dobj.object_identity, sv.table_name
-        FROM periods.system_versioning AS sv
-        JOIN pg_catalog.pg_event_trigger_dropped_objects() WITH ORDINALITY AS dobj
-                ON dobj.object_identity = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to])
-        WHERE dobj.object_type = 'function'
-        ORDER BY dobj.ordinality
-    LOOP
-        RAISE EXCEPTION 'cannot drop function "%" because it is used in SYSTEM VERSIONING for table "%"',
-            r.object_identity, r.table_name;
+        RAISE EXCEPTION 'cannot drop % "%" because it is used in SYSTEM VERSIONING for table "%"',
+            r.object_type, r.object_identity, r.table_name;
     END LOOP;
 END;
 $function$;

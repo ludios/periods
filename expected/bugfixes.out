@@ -63,7 +63,7 @@ SELECT periods.add_system_time_period('bcp');
 
 /* Dropping the bounds constraint out from under the period must be blocked. */
 ALTER TABLE bcp DROP CONSTRAINT bcp_system_time_check;
-ERROR:  cannot drop constraint "bcp_system_time_check" on table "public.bcp" because it is used in period "system_time"
+ERROR:  cannot drop constraint "bcp_system_time_check" on table "public.bcp" because it is used in SYSTEM_TIME period
 /* And purging the period must work. */
 SELECT periods.drop_system_time_period('bcp', purge => true);
  drop_system_time_period 

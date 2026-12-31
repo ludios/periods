@@ -183,7 +183,7 @@ SELECT id, val FROM upg_with_history ORDER BY system_time_start;
 (3 rows)
 
 ALTER TABLE upg DROP CONSTRAINT upg_system_time_check; -- fails
-ERROR:  cannot drop constraint "upg_system_time_check" on table "public.upg" because it is used in period "system_time"
+ERROR:  cannot drop constraint "upg_system_time_check" on table "public.upg" because it is used in SYSTEM_TIME period
 SELECT periods.drop_system_versioning('upg');
  drop_system_versioning 
 ------------------------

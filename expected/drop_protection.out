@@ -15,13 +15,13 @@ SELECT periods.add_system_time_period('dp', excluded_column_names => ARRAY['x'])
 (1 row)
 
 ALTER TABLE dp DROP COLUMN x; -- fails
-ERROR:  cannot drop or rename column "x" on table "public.dp" because it is excluded from SYSTEM VERSIONING
+ERROR:  cannot drop column "x" on table "public.dp" because it is excluded from SYSTEM VERSIONING
 ALTER TABLE dp DROP COLUMN system_time_start; -- fails
-ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in period "system_time"
+ERROR:  cannot drop column "system_time_start" on table "public.dp" because it is used in SYSTEM_TIME period
 ALTER TABLE dp DROP COLUMN system_time_end; -- fails
-ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in period "system_time"
+ERROR:  cannot drop column "system_time_end" on table "public.dp" because it is used in SYSTEM_TIME period
 ALTER TABLE dp DROP CONSTRAINT dp_system_time_check; -- fails
-ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in period "system_time"
+ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in SYSTEM_TIME period
 ALTER TABLE dp DROP CONSTRAINT dp_system_time_end_infinity_check; -- fails
 ERROR:  cannot drop constraint "dp_system_time_end_infinity_check" on table "public.dp" because it is used in SYSTEM_TIME period
 DROP TRIGGER dp_system_time_generated_always ON dp; -- fails
@@ -30,6 +30,35 @@ DROP TRIGGER dp_system_time_write_history ON dp; -- fails
 ERROR:  cannot drop trigger "dp_system_time_write_history" on table "public.dp" because it is used in SYSTEM_TIME period
 DROP TRIGGER dp_truncate ON dp; -- fails
 ERROR:  cannot drop trigger "dp_truncate" on table "public.dp" because it is used in SYSTEM_TIME period
+/* Something else with the same name doesn't help */
+ALTER TABLE dp DROP COLUMN system_time_start, ADD CONSTRAINT dp_system_time_check CHECK (id > 0); -- fails
+ERROR:  cannot drop column "system_time_start" on table "public.dp" because it is used in SYSTEM_TIME period
+ALTER TABLE dp DROP CONSTRAINT dp_system_time_check, ADD CONSTRAINT dp_system_time_check CHECK (id > 0); -- fails
+ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in SYSTEM_TIME period
+/* The same names in other tables aren't protected */
+CREATE TABLE dp_other (x boolean, system_time_start date, CONSTRAINT dp_system_time_check CHECK (x));
+ALTER TABLE dp_other DROP CONSTRAINT dp_system_time_check, DROP COLUMN x, DROP COLUMN system_time_start;
+/* If a constraint is missing already, that matters neither to other commands nor when the period is dropped */
+RESET ROLE;
+SET event_triggers TO off;
+ALTER TABLE dp DROP CONSTRAINT dp_system_time_check, DROP CONSTRAINT dp_system_time_end_infinity_check;
+RESET event_triggers;
+SET ROLE TO periods_unprivileged_user;
+DROP TABLE dp_other;
+SELECT periods.drop_system_time_period('dp', purge => true);
+NOTICE:  constraint "dp_system_time_end_infinity_check" of relation "dp" does not exist, skipping
+NOTICE:  constraint "dp_system_time_check" of relation "dp" does not exist, skipping
+ drop_system_time_period 
+-------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_time_period('dp', excluded_column_names => ARRAY['x']);
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
 /* system_versioning */
 SELECT periods.add_system_versioning('dp');
 NOTICE:  history table "public.dp_history" created for "public.dp", be sure to index it properly
