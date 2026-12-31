@@ -19,7 +19,7 @@ ERROR:  cannot drop or rename column "x" on table "public.dp" because it is excl
 ALTER TABLE dp DROP COLUMN system_time_start; -- fails
 ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in period "system_time"
 ALTER TABLE dp DROP COLUMN system_time_end; -- fails
-ERROR:  cannot drop constraint "dp_system_time_end_infinity_check" on table "public.dp" because it is used in SYSTEM_TIME period
+ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in period "system_time"
 ALTER TABLE dp DROP CONSTRAINT dp_system_time_check; -- fails
 ERROR:  cannot drop constraint "dp_system_time_check" on table "public.dp" because it is used in period "system_time"
 ALTER TABLE dp DROP CONSTRAINT dp_system_time_end_infinity_check; -- fails

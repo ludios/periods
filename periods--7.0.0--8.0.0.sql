@@ -579,21 +579,19 @@ BEGIN
     END LOOP;
 
     /*
-     * If a column belonging to one of our periods is dropped, we need to reject that.
+     * Complain if the bounds CHECK constraint is missing.  Dropping a column
+     * of the period also drops this constraint, so this rejects that too.
      * SQL:2016 11.23 SR 6
      */
     FOR r IN
-        SELECT dobj.object_identity, p.period_name
+        SELECT p.table_name, p.period_name, p.bounds_check_constraint
         FROM periods.periods AS p
-        JOIN pg_catalog.pg_attribute AS sa ON (sa.attrelid, sa.attname) = (p.table_name, p.start_column_name)
-        JOIN pg_catalog.pg_attribute AS ea ON (ea.attrelid, ea.attname) = (p.table_name, p.end_column_name)
-        JOIN pg_catalog.pg_event_trigger_dropped_objects() WITH ORDINALITY AS dobj
-                ON dobj.objid = p.table_name AND dobj.objsubid IN (sa.attnum, ea.attnum)
-        WHERE dobj.object_type = 'table column'
-        ORDER BY dobj.ordinality
+        WHERE NOT EXISTS (
+            SELECT FROM pg_catalog.pg_constraint AS c
+            WHERE (c.conrelid, c.conname) = (p.table_name, p.bounds_check_constraint))
     LOOP
-        RAISE EXCEPTION 'cannot drop column "%" because it is part of the period "%"',
-            r.object_identity, r.period_name;
+        RAISE EXCEPTION 'cannot drop constraint "%" on table "%" because it is used in period "%"',
+            r.bounds_check_constraint, r.table_name, r.period_name;
     END LOOP;
 
     ---
@@ -702,22 +700,6 @@ BEGIN
     LOOP
         RAISE EXCEPTION 'cannot drop function "%" because it is used in SYSTEM VERSIONING for table "%"',
             r.object_identity, r.table_name;
-    END LOOP;
-
-    /*
-     * Complain if a period's bounds CHECK constraint is missing.  This lives
-     * at the end of the function so that the RAISE statements above keep
-     * their line numbers (they appear in error CONTEXT in the tests).
-     */
-    FOR r IN
-        SELECT p.table_name, p.period_name, p.bounds_check_constraint
-        FROM periods.periods AS p
-        WHERE NOT EXISTS (
-            SELECT FROM pg_catalog.pg_constraint AS c
-            WHERE (c.conrelid, c.conname) = (p.table_name, p.bounds_check_constraint))
-    LOOP
-        RAISE EXCEPTION 'cannot drop constraint "%" on table "%" because it is used in period "%"',
-            r.bounds_check_constraint, r.table_name, r.period_name;
     END LOOP;
 END;
 $function$;
@@ -883,7 +865,19 @@ BEGIN
             r.table_name;
     END LOOP;
 
-    /* And the history tables, too */
+    /* A period's columns must stay NOT NULL; everything else assumes that */
+    FOR r IN
+        SELECT p.table_name, p.period_name, u.column_name
+        FROM periods.periods AS p
+        CROSS JOIN LATERAL unnest(ARRAY[p.start_column_name, p.end_column_name]) AS u (column_name)
+        JOIN pg_catalog.pg_attribute AS a ON (a.attrelid, a.attname) = (p.table_name, u.column_name)
+        WHERE NOT a.attnotnull
+    LOOP
+        RAISE EXCEPTION 'cannot drop NOT NULL from column "%" of table "%" because it is part of the period "%"',
+            r.column_name, r.table_name, r.period_name;
+    END LOOP;
+
+    /* The history tables must stay persistent, too */
     FOR r IN
         SELECT sv.history_table_name AS table_name
         FROM periods.system_versioning AS sv
@@ -1102,23 +1096,6 @@ BEGIN
             EXECUTE cmd;
         END LOOP;
     END IF;
-
-    /*
-     * Verify that period bound columns are still NOT NULL; everything else
-     * assumes they are.  This lives at the end of the function so that the
-     * RAISE statements above keep their line numbers (they appear in error
-     * CONTEXT in the tests).
-     */
-    FOR r IN
-        SELECT p.table_name, p.period_name, u.column_name
-        FROM periods.periods AS p
-        CROSS JOIN LATERAL unnest(ARRAY[p.start_column_name, p.end_column_name]) AS u (column_name)
-        JOIN pg_catalog.pg_attribute AS a ON (a.attrelid, a.attname) = (p.table_name, u.column_name)
-        WHERE NOT a.attnotnull
-    LOOP
-        RAISE EXCEPTION 'cannot drop NOT NULL from column "%" of table "%" because it is part of the period "%"',
-            r.column_name, r.table_name, r.period_name;
-    END LOOP;
 END;
 $function$;
 

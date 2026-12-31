@@ -95,17 +95,21 @@ SELECT pg_catalog.pg_extension_config_dump('periods.system_versioning', '');
 COMMENT ON TABLE periods.system_versioning IS 'A registry of tables with SYSTEM VERSIONING';
 
 /*
- * The DDL entry points below are SECURITY DEFINER and executable by PUBLIC, and
- * none of them used to ask whether the caller was allowed to reshape the table
- * they were pointed at.  Any role could therefore add periods (and with them
- * CHECK constraints and SET NOT NULL), add SYSTEM_TIME — which adds two columns
- * — turn on SYSTEM VERSIONING, and tear any of it down again, on a table it had
- * no privilege on at all.
+ * Functions.  Those whose name starts with "_" are for the extension's own use.
  *
- * Authorizing that needs the role the *session* is acting as.  current_user is
- * the definer by the time our code runs, and session_user cannot see a SET ROLE.
- * PostgreSQL only moves CurrentUserId when it enters a SECURITY DEFINER
- * function, so OuterUserId still holds what current_user was on the outside.
+ * Everybody may call these functions, and SECURITY DEFINER functions run with
+ * the privileges of the extension's owner, usually a superuser.  So each of
+ * those must set a search_path of pg_catalog, pg_temp.  Otherwise, a caller
+ * could make it use a function from another schema, or a temporary view, in
+ * place of PostgreSQL's own.
+ */
+
+/*
+ * Return the oid of the role that the session acts as.
+ *
+ * Within a SECURITY DEFINER function, current_user is the owner of the
+ * function, and session_user doesn't reflect SET ROLE.  This is what
+ * current_user was outside of all such functions.
  */
 CREATE FUNCTION periods._outer_user()
  RETURNS oid
@@ -114,14 +118,13 @@ CREATE FUNCTION periods._outer_user()
 AS 'MODULE_PATHNAME', 'outer_user';
 
 /*
- * Raise unless the session may act as the owner of table_name, which is the
- * same test PostgreSQL applies to ALTER TABLE (membership counts, but only
- * through roles whose privileges the session has without a further SET ROLE).
+ * Raise an error unless the session may act as the owner of a table.  This is
+ * the test that PostgreSQL applies to ALTER TABLE: membership in the owning
+ * role counts, but only if the session has its privileges without a further
+ * SET ROLE.
  *
- * A NULL table, or one that has since been dropped, matches nothing and is
- * allowed through: there is no longer any relation to protect, and the callers
- * that can reach this with a stale regclass are only removing our own catalog
- * rows for it.
+ * table_name: the table.  If it is NULL or was dropped already, there is
+ *             nothing left to protect, and this returns normally.
  */
 CREATE FUNCTION periods._require_table_owner(table_name regclass)
  RETURNS void
@@ -147,13 +150,12 @@ END;
 $function$;
 
 /*
- * Begin a periods DDL operation on table_name: serialize against concurrent
- * periods DDL on the same table, and then, under that lock, check that the
- * session is allowed to reshape it.
+ * Begin a periods DDL operation: wait for other periods DDL on the same table,
+ * keep out any more of it until the end of the transaction, and check that the
+ * session owns the table.  Every function that changes our catalogs must call
+ * this first.
  *
- * Every mutating entry point already called this as its first statement after
- * validating its arguments, which is what makes the check unskippable — they
- * all need the lock — without copying ten function bodies into this script.
+ * table_name: the table that the operation is about.
  */
 CREATE FUNCTION periods._serialize(table_name regclass)
  RETURNS void
@@ -166,6 +168,15 @@ SELECT pg_catalog.pg_advisory_xact_lock('periods.periods'::regclass::oid::intege
 SELECT periods._require_table_owner(table_name);
 $function$;
 
+/*
+ * Return a name for an object that belongs to a table, short enough for
+ * PostgreSQL not to truncate it.
+ *
+ * resizable: the parts which may be shortened, such as the table's name.
+ * fixed:     a last part which is kept whole, or NULL.
+ * separator: goes between the parts.
+ * extra:     how many bytes to leave free, for the caller to add something.
+ */
 CREATE FUNCTION periods._choose_name(resizable text[], fixed text DEFAULT NULL, separator text DEFAULT '_', extra integer DEFAULT 2)
  RETURNS name
  IMMUTABLE
@@ -205,6 +216,11 @@ BEGIN
 END;
 $function$;
 
+/*
+ * BEFORE INSERT OR UPDATE row trigger on a table with a SYSTEM_TIME period:
+ * set the start column to the time of the transaction and the end column to
+ * infinity.
+ */
 CREATE FUNCTION periods.generated_always_as_row_start_end()
  RETURNS trigger
  LANGUAGE c
@@ -213,6 +229,11 @@ CREATE FUNCTION periods.generated_always_as_row_start_end()
  SET search_path TO pg_catalog, pg_temp
 AS 'MODULE_PATHNAME';
 
+/*
+ * AFTER INSERT OR UPDATE OR DELETE row trigger on a table with a SYSTEM_TIME
+ * period: if the table has SYSTEM VERSIONING, write the old row to the history
+ * table.
+ */
 CREATE FUNCTION periods.write_history()
  RETURNS trigger
  LANGUAGE c
@@ -222,9 +243,8 @@ CREATE FUNCTION periods.write_history()
 AS 'MODULE_PATHNAME';
 
 /*
- * truncate_system_versioning() read the history table's regclass into a
- * name-typed variable, truncating the qualified form at 63 bytes; TRUNCATE
- * then failed (or could hit an unrelated relation of the truncated name).
+ * AFTER TRUNCATE trigger on a table with a SYSTEM_TIME period: if the table
+ * has SYSTEM VERSIONING, truncate the history table too.
  */
 CREATE FUNCTION periods.truncate_system_versioning()
  RETURNS trigger
@@ -252,15 +272,23 @@ END;
 $function$;
 
 /*
- * The SYSTEM_TIME unique-key collision check consulted the unique keys of
- * every table, so a temporal unique key on an unrelated table whose scalar
- * columns shared the requested start/end column names blocked
- * add_system_time_period() on a table it had nothing to do with.  Scope the
- * check to the table getting the period.  The excluded-columns validation
- * also accepted the period's own start/end columns, disabling the
- * GENERATED ALWAYS enforcement and history writes for them; they are now
- * rejected.  Apart from those two changes (and OR REPLACE), the body is
- * identical to the 1.2 original.
+ * Add a SYSTEM_TIME period to a table.  Always returns true.
+ *
+ * table_class:               the table.
+ * start_column_name,
+ * end_column_name:           the columns of the period.  They are created if
+ *                            they don't exist.
+ * bounds_check_constraint,
+ * infinity_check_constraint: names for the CHECK constraints "start < end" and
+ *                            "end = infinity".  A constraint of that name must
+ *                            match, if there is one.  If NULL, use any existing
+ *                            constraint that matches, or else choose a name.
+ * generated_always_trigger,
+ * write_history_trigger,
+ * truncate_trigger:          names for the triggers.  If NULL, choose one.
+ * excluded_column_names:     an UPDATE which changes only these columns
+ *                            neither starts a new row version nor writes
+ *                            history.
  */
 CREATE FUNCTION periods.add_system_time_period(
     table_class regclass,
@@ -599,9 +627,11 @@ END;
 $function$;
 
 /*
- * set_system_time_period_excluded_columns() gets the same period-column
- * rejection as add_system_time_period(): the SYSTEM_TIME bound columns may
- * not be excluded from versioning.  Otherwise identical to the 1.2 original.
+ * Change which columns are excluded from a table's SYSTEM_TIME period.  Does
+ * nothing if the table doesn't have one.
+ *
+ * table_name:            the table.
+ * excluded_column_names: see add_system_time_period().
  */
 CREATE FUNCTION periods.set_system_time_period_excluded_columns(
     table_name regclass,
@@ -669,28 +699,23 @@ END;
 $function$;
 
 /*
- * §3.1: add_system_versioning() built the four generated temporal helper
- * functions (__as_of, __between, __between_symmetric, __from_to) by
- * interpolating the SYSTEM_TIME period's column names with %I *inside* a
- * single-quoted function-body literal.  %I (quote_ident) escapes embedded
- * double quotes but not the single quotes delimiting that literal, so a period
- * column name containing a single quote closed the body early and -- with
- * check_function_bodies = off -- ran the trailing text as extra statements
- * under the SECURITY DEFINER (superuser) owner.  Each body is now assembled
- * with an inner format() (identifiers via %I) and embedded into the CREATE
- * FUNCTION command via %L, which doubles any single quotes so the literal can
- * no longer be broken out of.  This also hardens a hostile schema or view name.
+ * Begin to keep the history of a table which has a SYSTEM_TIME period.
  *
- * The seven OWNER TO commands applied %I to `table_owner`, a regrole whose
- * text rendering is already quoted, so any owner whose name needs quoting
- * made add_system_versioning() fail with 'role ""The Owner"" does not exist'
- * (issue #14); they now emit the regrole text with %s.
+ * All objects are in the schema of the table and get its owner.  Whoever may
+ * SELECT from the table may read them.  The names below are derived from the
+ * table's name if NULL.
  *
- * The grant-propagation loop rendered grantees with grantee::regrole::text,
- * and aclexplode() reports PUBLIC as grantee OID 0, whose regrole text is
- * '-': a base table with GRANT SELECT TO PUBLIC produced 'GRANT ... TO
- * owner, -' and failed.  The loop now resolves names the way the REVOKE
- * loop above it always has: quote_ident(COALESCE(rolname, 'public')).
+ * table_class:                     the table.
+ * history_table_name:              the history table.  If it exists, it must
+ *                                  have the same columns as the table, and the
+ *                                  session must own it.
+ * view_name:                       a view of the current and historical rows.
+ * function_as_of_name,
+ * function_between_name,
+ * function_between_symmetric_name,
+ * function_from_to_name:           functions that stand in for FOR system_time
+ *                                  AS OF, BETWEEN, BETWEEN SYMMETRIC and FROM
+ *                                  ... TO.
  */
 CREATE FUNCTION periods.add_system_versioning(
     table_class regclass,
@@ -1024,6 +1049,17 @@ BEGIN
 END;
 $function$;
 
+/*
+ * Stop keeping the history of a table, and drop the view and the functions
+ * which add_system_versioning() created.  Returns whether the table had SYSTEM
+ * VERSIONING.
+ *
+ * table_name:    the table.  It may have been dropped already.
+ * drop_behavior: whether to drop objects that depend on what is dropped here
+ *                (CASCADE), or raise an error if there are any (RESTRICT).
+ * purge:         whether to drop the history table and the SYSTEM_TIME period
+ *                too.
+ */
 CREATE FUNCTION periods.drop_system_versioning(table_name regclass, drop_behavior periods.drop_behavior DEFAULT 'RESTRICT', purge boolean DEFAULT false)
  RETURNS boolean
  LANGUAGE plpgsql
@@ -1099,13 +1135,14 @@ END;
 $function$;
 
 /*
- * drop_period() used to DELETE from periods.system_time_periods filtering on
- * table_name alone, so dropping an application-time period also tore down the
- * system_time period' triggers and infinity constraint, silently breaking
- * SYSTEM VERSIONING.  Filter on the period name too.
+ * Remove the SYSTEM_TIME period from a table.  Its columns stay.  Returns
+ * whether the table had such a period.
  *
- * The RESTRICT dependency checks now come first, so a refused drop does no
- * DDL before failing, and the two behaviors share one catalog cleanup.
+ * table_name:    the table.  It may have been dropped already.
+ * drop_behavior: whether to remove SYSTEM VERSIONING first if the table has it
+ *                (CASCADE), or raise an error (RESTRICT).
+ * purge:         whether to drop the "start < end" constraint too, and with
+ *                CASCADE also the history table.
  */
 CREATE FUNCTION periods.drop_system_time_period(table_name regclass, drop_behavior periods.drop_behavior DEFAULT 'RESTRICT', purge boolean DEFAULT false)
  RETURNS boolean
@@ -1199,9 +1236,9 @@ END;
 $function$;
 
 /*
- * drop_protection guarded the system_time infinity constraint but not any
- * period's bounds CHECK constraint, so the latter could be dropped out from
- * under a period (sql/drop_protection.sql even marked that "-- fails").
+ * Event trigger on sql_drop: clean up our catalogs if a table with a period was
+ * dropped, and raise an error if something that a period or SYSTEM VERSIONING
+ * needs was dropped.
  */
 CREATE FUNCTION periods.drop_protection()
  RETURNS event_trigger
@@ -1238,21 +1275,19 @@ BEGIN
     END LOOP;
 
     /*
-     * If a column belonging to one of our periods is dropped, we need to reject that.
+     * Complain if the bounds CHECK constraint is missing.  Dropping a column
+     * of the period also drops this constraint, so this rejects that too.
      * SQL:2016 11.23 SR 6
      */
     FOR r IN
-        SELECT dobj.object_identity, p.period_name
+        SELECT p.table_name, p.period_name, p.bounds_check_constraint
         FROM periods.periods AS p
-        JOIN pg_catalog.pg_attribute AS sa ON (sa.attrelid, sa.attname) = (p.table_name, p.start_column_name)
-        JOIN pg_catalog.pg_attribute AS ea ON (ea.attrelid, ea.attname) = (p.table_name, p.end_column_name)
-        JOIN pg_catalog.pg_event_trigger_dropped_objects() WITH ORDINALITY AS dobj
-                ON dobj.objid = p.table_name AND dobj.objsubid IN (sa.attnum, ea.attnum)
-        WHERE dobj.object_type = 'table column'
-        ORDER BY dobj.ordinality
+        WHERE NOT EXISTS (
+            SELECT FROM pg_catalog.pg_constraint AS c
+            WHERE (c.conrelid, c.conname) = (p.table_name, p.bounds_check_constraint))
     LOOP
-        RAISE EXCEPTION 'cannot drop column "%" because it is part of the period "%"',
-            r.object_identity, r.period_name;
+        RAISE EXCEPTION 'cannot drop constraint "%" on table "%" because it is used in period "%"',
+            r.bounds_check_constraint, r.table_name, r.period_name;
     END LOOP;
 
     ---
@@ -1362,34 +1397,12 @@ BEGIN
         RAISE EXCEPTION 'cannot drop function "%" because it is used in SYSTEM VERSIONING for table "%"',
             r.object_identity, r.table_name;
     END LOOP;
-
-    /*
-     * Complain if a period's bounds CHECK constraint is missing.  This lives
-     * at the end of the function so that the RAISE statements above keep
-     * their line numbers (they appear in error CONTEXT in the tests).
-     */
-    FOR r IN
-        SELECT p.table_name, p.period_name, p.bounds_check_constraint
-        FROM periods.periods AS p
-        WHERE NOT EXISTS (
-            SELECT FROM pg_catalog.pg_constraint AS c
-            WHERE (c.conrelid, c.conname) = (p.table_name, p.bounds_check_constraint))
-    LOOP
-        RAISE EXCEPTION 'cannot drop constraint "%" on table "%" because it is used in period "%"',
-            r.bounds_check_constraint, r.table_name, r.period_name;
-    END LOOP;
 END;
 $function$;
 
 /*
- * rename_following() re-discovers a period's bounds check constraint by
- * comparing every candidate's deparsed text against _bounds_check_def().  It
- * used to try every pair of the table's columns as candidate start/end
- * columns, calling pg_get_constraintdef() and the helper for each pair on
- * every DDL command in the database; a few wide period tables made that cost
- * seconds per statement.  A CHECK constraint's conkey lists exactly the
- * columns its expression references, and no other column can appear in its
- * text, so only those are tried now.
+ * Event trigger on ddl_command_end: update our catalogs if something that they
+ * refer to by name was renamed, or raise an error if that is impossible.
  */
 CREATE FUNCTION periods.rename_following()
  RETURNS event_trigger
@@ -1530,18 +1543,9 @@ END;
 $function$;
 
 /*
- * health_checks() never re-validated that period bound columns stay NOT NULL,
- * so ALTER COLUMN ... DROP NOT NULL let NULL bounds slip past the bounds
- * CHECK constraint (NULL is not false).
- *
- * The ownership-realignment loop also applied %I to regrole renderings, which
- * are already quoted, so realigning onto an owner whose name needs quoting
- * failed with 'role ""The Owner"" does not exist' (issue #14); those sites
- * now emit the regrole text with %s.
- *
- * The system-versioning helper functions are found by name (to_regprocedure)
- * instead of rendering every pg_proc row as text under a temporarily switched
- * search_path and comparing.
+ * Event trigger on ddl_command_end: raise an error if a command broke something
+ * that periods or SYSTEM VERSIONING rely on, and give the history objects the
+ * owner and the SELECT privileges of their tables.
  */
 CREATE FUNCTION periods.health_checks()
  RETURNS event_trigger
@@ -1566,7 +1570,19 @@ BEGIN
             r.table_name;
     END LOOP;
 
-    /* And the history tables, too */
+    /* A period's columns must stay NOT NULL; everything else assumes that */
+    FOR r IN
+        SELECT p.table_name, p.period_name, u.column_name
+        FROM periods.periods AS p
+        CROSS JOIN LATERAL unnest(ARRAY[p.start_column_name, p.end_column_name]) AS u (column_name)
+        JOIN pg_catalog.pg_attribute AS a ON (a.attrelid, a.attname) = (p.table_name, u.column_name)
+        WHERE NOT a.attnotnull
+    LOOP
+        RAISE EXCEPTION 'cannot drop NOT NULL from column "%" of table "%" because it is part of the period "%"',
+            r.column_name, r.table_name, r.period_name;
+    END LOOP;
+
+    /* The history tables must stay persistent, too */
     FOR r IN
         SELECT sv.history_table_name AS table_name
         FROM periods.system_versioning AS sv
@@ -1785,23 +1801,6 @@ BEGIN
             EXECUTE cmd;
         END LOOP;
     END IF;
-
-    /*
-     * Verify that period bound columns are still NOT NULL; everything else
-     * assumes they are.  This lives at the end of the function so that the
-     * RAISE statements above keep their line numbers (they appear in error
-     * CONTEXT in the tests).
-     */
-    FOR r IN
-        SELECT p.table_name, p.period_name, u.column_name
-        FROM periods.periods AS p
-        CROSS JOIN LATERAL unnest(ARRAY[p.start_column_name, p.end_column_name]) AS u (column_name)
-        JOIN pg_catalog.pg_attribute AS a ON (a.attrelid, a.attname) = (p.table_name, u.column_name)
-        WHERE NOT a.attnotnull
-    LOOP
-        RAISE EXCEPTION 'cannot drop NOT NULL from column "%" of table "%" because it is part of the period "%"',
-            r.column_name, r.table_name, r.period_name;
-    END LOOP;
 END;
 $function$;
 
