@@ -2,11 +2,9 @@
 SET ROLE TO periods_unprivileged_user;
 
 /* Ensure tables with periods are persistent */
-CREATE UNLOGGED TABLE log (id bigint, s date, e date);
-SELECT periods.add_period('log', 'p', 's', 'e'); -- fails
+CREATE UNLOGGED TABLE log (id bigint);
 SELECT periods.add_system_time_period('log'); -- fails
 ALTER TABLE log SET LOGGED;
-SELECT periods.add_period('log', 'p', 's', 'e'); -- passes
 SELECT periods.add_system_time_period('log'); -- passes
 ALTER TABLE log SET UNLOGGED; -- fails
 SELECT periods.add_system_versioning('log');

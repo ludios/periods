@@ -1,8 +1,7 @@
 -- Common benchmark objects: the extension, the bench schema, and the plain
 -- control table.  The control table has no periods machinery at all;
 -- identical A/B numbers for it mean the harness itself is fair.
-CREATE EXTENSION IF NOT EXISTS btree_gist;
-CREATE EXTENSION IF NOT EXISTS periods;
+CREATE EXTENSION periods CASCADE;
 CREATE SCHEMA bench;
 
 CREATE TABLE bench.plain (

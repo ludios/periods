@@ -1,4 +1,4 @@
-CREATE EXTENSION periods CASCADE;
+CREATE EXTENSION periods;
 
 SELECT extversion
 FROM pg_extension

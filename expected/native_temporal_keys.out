@@ -1,0 +1,156 @@
+/*
+ * PostgreSQL's own temporal keys (WITHOUT OVERLAPS and PERIOD) work on tables
+ * with SYSTEM VERSIONING.  Together they make a bitemporal table.
+ */
+/* For the scalar column in a WITHOUT OVERLAPS key */
+CREATE EXTENSION btree_gist;
+/* Run tests as unprivileged user */
+SET ROLE TO periods_unprivileged_user;
+CREATE TABLE product (
+    id integer,
+    valid daterange,
+    price integer,
+    PRIMARY KEY (id, valid WITHOUT OVERLAPS)
+);
+CREATE TABLE discount (
+    id integer,
+    valid daterange,
+    product_id integer,
+    percent integer,
+    PRIMARY KEY (id, valid WITHOUT OVERLAPS),
+    UNIQUE (product_id, valid WITHOUT OVERLAPS),
+    CONSTRAINT discount_product_fkey FOREIGN KEY (product_id, PERIOD valid) REFERENCES product (id, PERIOD valid)
+);
+SELECT periods.add_system_time_period('product');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('product');
+NOTICE:  history table "public.product_history" created for "public.product", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+SELECT periods.add_system_time_period('discount');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('discount');
+NOTICE:  history table "public.discount_history" created for "public.discount", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+INSERT INTO product (id, valid, price) VALUES (1, '[2026-01-01,2027-01-01)', 10), (1, '[2027-01-01,2028-01-01)', 12);
+/* This one needs both rows of the product */
+INSERT INTO discount (id, valid, product_id, percent) VALUES (1, '[2026-12-01,2027-02-01)', 1, 20);
+/* The keys still reject what they should */
+INSERT INTO product (id, valid, price) VALUES (1, '[2026-06-01,2026-07-01)', 11); -- fails
+ERROR:  conflicting key value violates exclusion constraint "product_pkey"
+DETAIL:  Key (id, valid)=(1, [06-01-2026,07-01-2026)) conflicts with existing key (id, valid)=(1, [01-01-2026,01-01-2027)).
+INSERT INTO discount (id, valid, product_id, percent) VALUES (2, '[2027-12-01,2028-02-01)', 1, 20); -- fails
+ERROR:  insert or update on table "discount" violates foreign key constraint "discount_product_fkey"
+DETAIL:  Key (product_id, valid)=(1, [12-01-2027,02-01-2028)) is not present in table "product".
+UPDATE product SET valid = '[2026-01-01,2026-12-15)' WHERE id = 1 AND lower(valid) = '2026-01-01'; -- fails
+ERROR:  update or delete on table "product" violates foreign key constraint "discount_product_fkey" on table "discount"
+DETAIL:  Key (id, valid)=(1, [01-01-2026,01-01-2027)) is still referenced from table "discount".
+DELETE FROM product WHERE id = 1 AND lower(valid) = '2027-01-01'; -- fails
+ERROR:  update or delete on table "product" violates foreign key constraint "discount_product_fkey" on table "discount"
+DETAIL:  Key (id, valid)=(1, [01-01-2027,01-01-2028)) is still referenced from table "discount".
+SELECT count(*) AS history_rows FROM product_history;
+ history_rows 
+--------------
+            0
+(1 row)
+
+/* Split a row: the price changes for one month only */
+SELECT now() AS before_split \gset
+BEGIN;
+DELETE FROM discount;
+DELETE FROM product WHERE id = 1 AND lower(valid) = '2026-01-01';
+INSERT INTO product (id, valid, price)
+VALUES (1, '[2026-01-01,2026-06-01)', 10), (1, '[2026-06-01,2026-07-01)', 8), (1, '[2026-07-01,2027-01-01)', 10);
+INSERT INTO discount (id, valid, product_id, percent) VALUES (1, '[2026-12-01,2027-02-01)', 1, 20);
+COMMIT;
+SELECT id, valid, price FROM product ORDER BY valid;
+ id |          valid          | price 
+----+-------------------------+-------
+  1 | [01-01-2026,06-01-2026) |    10
+  1 | [06-01-2026,07-01-2026) |     8
+  1 | [07-01-2026,01-01-2027) |    10
+  1 | [01-01-2027,01-01-2028) |    12
+(4 rows)
+
+SELECT id, valid, price FROM product__as_of(:'before_split') ORDER BY valid;
+ id |          valid          | price 
+----+-------------------------+-------
+  1 | [01-01-2026,01-01-2027) |    10
+  1 | [01-01-2027,01-01-2028) |    12
+(2 rows)
+
+SELECT id, valid, price FROM product_history ORDER BY valid;
+ id |          valid          | price 
+----+-------------------------+-------
+  1 | [01-01-2026,01-01-2027) |    10
+(1 row)
+
+SELECT id, valid, product_id, percent FROM discount_history ORDER BY valid;
+ id |          valid          | product_id | percent 
+----+-------------------------+------------+---------
+  1 | [12-01-2026,02-01-2027) |          1 |      20
+(1 row)
+
+/* The event triggers don't get in the way of DDL on the keys */
+ALTER TABLE discount DROP CONSTRAINT discount_product_fkey;
+BEGIN;
+SELECT periods.drop_system_versioning('product');
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+ALTER TABLE product RENAME COLUMN valid TO validity;
+ALTER TABLE product_history RENAME COLUMN valid TO validity;
+SELECT periods.add_system_versioning('product');
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+COMMIT;
+ALTER TABLE discount ADD FOREIGN KEY (product_id, PERIOD valid) REFERENCES product (id, PERIOD validity);
+UPDATE product SET price = 9 WHERE price = 8;
+SELECT id, validity, price FROM product_history ORDER BY validity;
+ id |        validity         | price 
+----+-------------------------+-------
+  1 | [01-01-2026,01-01-2027) |    10
+  1 | [06-01-2026,07-01-2026) |     8
+(2 rows)
+
+SELECT periods.drop_system_versioning('discount', drop_behavior => 'CASCADE', purge => true);
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+SELECT periods.drop_system_versioning('product', drop_behavior => 'CASCADE', purge => true);
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+DROP TABLE discount;
+DROP TABLE product;
+TABLE periods.periods;
+ table_name | period_name | start_column_name | end_column_name | range_type | bounds_check_constraint 
+------------+-------------+-------------------+-----------------+------------+-------------------------
+(0 rows)
+
+RESET ROLE;
+DROP EXTENSION btree_gist;

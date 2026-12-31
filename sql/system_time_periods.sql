@@ -41,9 +41,9 @@ COMMIT;
 
 CREATE TABLE sysver (val text);
 SELECT periods.add_system_time_period('sysver', 'startname');
-SELECT periods.drop_period('sysver', 'system_time', drop_behavior => 'CASCADE', purge => true);
+SELECT periods.drop_system_time_period('sysver', drop_behavior => 'CASCADE', purge => true);
 SELECT periods.add_system_time_period('sysver', end_column_name => 'endname');
-SELECT periods.drop_period('sysver', 'system_time', drop_behavior => 'CASCADE', purge => true);
+SELECT periods.drop_system_time_period('sysver', drop_behavior => 'CASCADE', purge => true);
 SELECT periods.add_system_time_period('sysver', 'startname', 'endname');
 TABLE periods.periods;
 TABLE periods.system_time_periods;
@@ -63,29 +63,21 @@ TABLE periods.periods;
 TABLE periods.system_time_periods;
 
 
-/* Forbid UNIQUE keys on system_time columns */
-CREATE TABLE no_unique (col1 timestamp with time zone, s bigint, e bigint);
-SELECT periods.add_period('no_unique', 'p', 's', 'e');
-SELECT periods.add_unique_key('no_unique', ARRAY['col1'], 'p'); -- passes
-SELECT periods.add_system_time_period('no_unique');
-SELECT periods.add_unique_key('no_unique', ARRAY['system_time_start'], 'p'); -- fails
-SELECT periods.add_unique_key('no_unique', ARRAY['system_time_end'], 'p'); -- fails
-SELECT periods.add_unique_key('no_unique', ARRAY['col1'], 'system_time'); -- fails
-SELECT periods.drop_system_time_period('no_unique');
-SELECT periods.add_unique_key('no_unique', ARRAY['system_time_start'], 'p'); -- passes
-SELECT periods.add_unique_key('no_unique', ARRAY['system_time_end'], 'p'); -- passes
-SELECT periods.add_system_time_period('no_unique'); -- fails
-SELECT periods.drop_unique_key('no_unique', 'no_unique_system_time_start_p');
-SELECT periods.drop_unique_key('no_unique', 'no_unique_system_time_end_p');
-/* Forbid foreign keys on system_time columns */
-CREATE TABLE no_unique_ref (LIKE no_unique);
-SELECT periods.add_period('no_unique_ref', 'q', 's', 'e');
-SELECT periods.add_system_time_period('no_unique_ref');
-SELECT periods.add_foreign_key('no_unique_ref', ARRAY['system_time_start'], 'q', 'no_unique_col1_p'); -- fails
-SELECT periods.add_foreign_key('no_unique_ref', ARRAY['system_time_end'], 'q', 'no_unique_col1_p'); -- fails
-SELECT periods.add_foreign_key('no_unique_ref', ARRAY['col1'], 'system_time', 'no_unique_col1_p'); -- fails
-SELECT periods.drop_system_time_period('no_unique_ref');
-SELECT periods.add_foreign_key('no_unique_ref', ARRAY['system_time_start'], 'q', 'no_unique_col1_p'); -- passes
-SELECT periods.add_foreign_key('no_unique_ref', ARRAY['system_time_end'], 'q', 'no_unique_col1_p'); -- passes
-SELECT periods.add_system_time_period('no_unique_ref'); -- fails
-DROP TABLE no_unique, no_unique_ref;
+/* Without purge, the columns and the bounds constraint stay, and are found again */
+CREATE TABLE again (val text);
+SELECT periods.add_system_time_period('again', bounds_check_constraint => 'c');
+SELECT periods.drop_system_time_period('again');
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'again'::regclass AND contype = 'c';
+SELECT periods.add_system_time_period('again');
+TABLE periods.periods;
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'again'::regclass AND contype = 'c' ORDER BY conname;
+DROP TABLE again;
+
+
+/* A history table can't have a period itself */
+CREATE TABLE nested (val text);
+SELECT periods.add_system_time_period('nested');
+SELECT periods.add_system_versioning('nested');
+SELECT periods.add_system_time_period('nested_history', 'start2', 'end2'); -- fails
+SELECT periods.drop_system_versioning('nested', drop_behavior => 'CASCADE', purge => true);
+DROP TABLE nested;

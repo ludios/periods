@@ -3,8 +3,8 @@
 An A/B benchmark comparing the per-row DML cost of two builds of the
 `periods` extension — typically `origin/master` (1.2) as side A and a work
 branch (7.0.0) as side B.  Only DML paths are measured (INSERT/UPDATE/DELETE
-on tables the extension instruments); one-time DDL such as `add_period()` is
-deliberately out of scope.
+on tables the extension instruments); one-time DDL such as
+`add_system_time_period()` is deliberately out of scope.
 
 ## Scenarios
 
@@ -18,16 +18,10 @@ deliberately out of scope.
 | `v_update_batch1k`  | 1000     | same, amplified, rolled back. |
 | `v_delete_batch1k`  | 1000     | delete on a versioned table: pin + history INSERT; no `OnlyExcludedColumnsChanged()`. |
 | `v_update_excl`     | 1        | update touching only an excluded column: `write_history()` returns right after `OnlyExcludedColumnsChanged()`, isolating that query's added join (sol T2) + the pin, with no history INSERT confound. |
-| `fk_delete_c{1,10,100}` | 1    | delete of one parent segment nothing references, with 1/10/100 child rows per key: `validate_foreign_key_old_row()`'s coverage rewrite (§2.2/#27) scales with child count; 1.2 did a single containment probe. |
-| `fk_update_c{1,10,100}` | 1    | same via an UPDATE of a period bound. |
-| `portion_update`    | 1        | UPDATE through the FOR PORTION OF view splitting a row in three: the §2.3/F3 `jsonb_populate_record()` rework. |
 
 All state-changing transactions either roll back or touch bounded state, and
 the driver runs `VACUUM ANALYZE` between iterations, so both sides see the
-same bloat trajectory.  The FKs are created with `RESTRICT` actions: with the
-default `NO ACTION` the uk triggers are `INITIALLY DEFERRED` and would never
-fire inside the rolled-back benchmark transactions.  RESTRICT and NO ACTION
-run the same check; only the timing differs.
+same bloat trajectory.
 
 ## Requirements
 
@@ -35,7 +29,7 @@ Two PostgreSQL installs (same server version, ideally the same non-cassert
 build copied twice) with the two extension builds installed via
 `make PG_CONFIG=<install>/bin/pg_config install`, and one running cluster per
 install, both listening on the same unix socket directory with different
-ports.  `btree_gist` must be installed in both (the extension requires it).
+ports.  Versions before 8.0.0 also need `btree_gist` in their install.
 Benchmark-friendly settings for both clusters:
 
     fsync = off
@@ -66,6 +60,3 @@ writes `results.csv`, and prints a median-latency summary via
 - `v_update_*`/`v_delete_*` mix three effects: the §3.2 pin (regression), the
   sol T2 join (regression), and the §4.1 plan-cache fix (improvement).  Use
   `v_insert_*` for the pin alone and `v_update_excl` for pin + T2 join.
-- The `fk_*` scenarios are the ones expected to scale: 1.2's parent-side
-  check was a single (incorrect — #27) probe, 7.0.0 proves coverage for every
-  child of the key.

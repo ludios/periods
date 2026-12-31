@@ -6,9 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
+
 ### Removed
 
   - Support for PostgreSQL 17.
+
+  - Application time: every period other than SYSTEM_TIME, and the unique keys,
+    foreign keys, `FOR PORTION OF` views and predicates that this extension had
+    for them.  Use PostgreSQL 18's `WITHOUT OVERLAPS` and `PERIOD` keys on a
+    range column, which also work on tables with SYSTEM VERSIONING.  PostgreSQL
+    18 and 19 don't have `FOR PORTION OF`.
+
+    The upgrade fails, and changes nothing, if the database still has any such
+    period, key or view, or a view that calls one of the predicate functions.
+
+    These functions are gone: `add_period()`, `drop_period()`,
+    `add_unique_key()`, `drop_unique_key()`, `add_foreign_key()`,
+    `drop_foreign_key()`, `add_for_portion_view()`, `drop_for_portion_view()`,
+    `contains()`, `equals()`, `overlaps()`, `precedes()`, `succeeds()`,
+    `immediately_precedes()` and `immediately_succeeds()`.  In place of
+    `add_period(…, 'system_time', …)` and `drop_period(…, 'system_time', …)`,
+    call `add_system_time_period()` and `drop_system_time_period()`.
+
+  - The dependency on `btree_gist`.  An upgrade leaves that extension installed.
+
+### Changed
+
+  - `add_system_time_period()` rejects a table that is the history table of
+    another one, as `add_period()` did.
 
 ## [7.0.0] – 2026-08-30
 

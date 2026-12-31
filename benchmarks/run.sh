@@ -63,13 +63,6 @@ v_update_single 2000
 v_update_batch1k 20
 v_delete_batch1k 20
 v_update_excl 3000
-fk_delete_c1 1500
-fk_delete_c10 1000
-fk_delete_c100 300
-fk_update_c1 1500
-fk_update_c10 1000
-fk_update_c100 300
-portion_update 400
 '
 
 # Drop and recreate a side's database, install all scenario schemas into it,
@@ -82,13 +75,6 @@ setup_side() {
     local -a psql=("$bin/psql" -h "$PGHOST" -p "$port" -d "$DB" -qX -v ON_ERROR_STOP=1)
     "${psql[@]}" -f "$BENCHDIR/setup/00_common.sql" > /dev/null
     "${psql[@]}" -f "$BENCHDIR/setup/10_versioned.sql" > /dev/null
-    local spec
-    for spec in 'c1 1' 'c10 10' 'c100 100'; do
-        # shellcheck disable=SC2086  # word-splitting the pair is the point
-        set -- $spec
-        "${psql[@]}" -v "suffix=$1" -v "children=$2" -v keys=200 -f "$BENCHDIR/setup/20_fk.sql" > /dev/null
-    done
-    "${psql[@]}" -f "$BENCHDIR/setup/30_portion.sql" > /dev/null
     local ver pin
     ver=$("${psql[@]}" -tAc "SELECT extversion FROM pg_extension WHERE extname = 'periods'")
     pin=$("${psql[@]}" -tAc "SELECT coalesce(p.proconfig::text, 'none')

@@ -1,20 +1,11 @@
 /* Run tests as unprivileged user */
 SET ROLE TO periods_unprivileged_user;
 /* Ensure tables with periods are persistent */
-CREATE UNLOGGED TABLE log (id bigint, s date, e date);
-SELECT periods.add_period('log', 'p', 's', 'e'); -- fails
-ERROR:  table "public.log" must be persistent
-CONTEXT:  PL/pgSQL function periods.add_period(regclass,name,name,name,regtype,name) line 77 at RAISE
+CREATE UNLOGGED TABLE log (id bigint);
 SELECT periods.add_system_time_period('log'); -- fails
 ERROR:  table "public.log" must be persistent
-CONTEXT:  PL/pgSQL function periods.add_system_time_period(regclass,name,name,name,name,name,name,name,name[]) line 72 at RAISE
+CONTEXT:  PL/pgSQL function periods.add_system_time_period(regclass,name,name,name,name,name,name,name,name[]) line 69 at RAISE
 ALTER TABLE log SET LOGGED;
-SELECT periods.add_period('log', 'p', 's', 'e'); -- passes
- add_period 
-------------
- t
-(1 row)
-
 SELECT periods.add_system_time_period('log'); -- passes
  add_system_time_period 
 ------------------------

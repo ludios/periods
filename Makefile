@@ -12,13 +12,10 @@ DATA = periods--1.0.sql \
 	   periods--8.0.0.sql
 
 REGRESS = install \
-		  periods \
 		  system_time_periods \
 		  system_versioning \
 		  excluded_columns \
-		  unique_foreign \
-		  for_portion_of \
-		  predicates \
+		  native_temporal_keys \
 		  drop_protection \
 		  rename_following \
 		  health_checks \
@@ -26,7 +23,8 @@ REGRESS = install \
 		  issues \
 		  beeswax \
 		  bugfixes \
-		  uninstall
+		  uninstall \
+		  upgrade
 
 PG_CONFIG = pg_config
 PGXS := $(shell $(PG_CONFIG) --pgxs)

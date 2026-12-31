@@ -1,4 +1,4 @@
--- Scenario 2/3 tables: SYSTEM_TIME period + system versioning.
+-- Tables with a SYSTEM_TIME period and system versioning.
 --
 -- bench.versioned carries the two per-row C triggers
 -- (generated_always_as_row_start_end BEFORE, write_history AFTER) and a
