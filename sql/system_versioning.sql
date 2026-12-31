@@ -75,6 +75,14 @@ SELECT val FROM sysver_with_history;
 TRUNCATE sysver;
 SELECT val FROM sysver_with_history; --empty
 
+/* ... and the part of it that is in tables which inherit from the history table */
+CREATE TABLE sysver_archive () INHERITS (sysver_history);
+INSERT INTO sysver_archive VALUES ('archived', false, '2000-01-01', '2001-01-01');
+SELECT val FROM sysver_with_history;
+TRUNCATE sysver;
+SELECT val FROM sysver_with_history; --empty
+DROP TABLE sysver_archive;
+
 /* Try modifying several times in a transaction */
 BEGIN;
 INSERT INTO sysver (val) VALUES ('hello');

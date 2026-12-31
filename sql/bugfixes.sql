@@ -438,3 +438,17 @@ DROP SCHEMA b33 CASCADE;
 DROP SCHEMA b33a CASCADE;
 DROP ROLE b33_victim;
 DROP ROLE b33_attacker;
+
+/* Before 7.0.0, a history table could be of any kind, but we can write only to a regular one. */
+
+CREATE TABLE odd_history (id integer);
+SELECT periods.add_system_time_period('odd_history');
+SELECT periods.add_system_versioning('odd_history');
+INSERT INTO odd_history VALUES (1);
+CREATE TABLE odd_history_partitioned (LIKE odd_history_history) PARTITION BY RANGE (system_time_end);
+UPDATE periods.system_versioning SET history_table_name = 'odd_history_partitioned' WHERE table_name = 'odd_history'::regclass;
+UPDATE odd_history SET id = 2;
+TRUNCATE odd_history;
+UPDATE periods.system_versioning SET history_table_name = 'odd_history_history' WHERE table_name = 'odd_history'::regclass;
+SELECT periods.drop_system_versioning('odd_history', drop_behavior => 'CASCADE', purge => true);
+DROP TABLE odd_history, odd_history_partitioned;

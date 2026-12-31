@@ -6,6 +6,7 @@
 #include "access/table.h"
 #include "access/xact.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_inherits.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/extension.h"
@@ -18,6 +19,7 @@
 #include "nodes/bitmapset.h"
 #include "parser/parse_relation.h"
 #include "rewrite/rewriteHandler.h"
+#include "storage/lmgr.h"
 #include "tcop/deparse_utility.h"
 #include "utils/aclchk_internal.h"
 #include "utils/array.h"
@@ -529,13 +531,28 @@ Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS) {
 }
 
 /*
+ * Raise an error unless a history table is a regular table, which is all that
+ * the functions below can write to.  add_system_versioning() doesn't accept
+ * anything else, but did so before version 7.0.0.
+ */
+static void RequireRegularTable(Relation rel) {
+	if (rel->rd_rel->relkind != RELKIND_RELATION) {
+		ereport(ERROR,
+		        (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+		         errmsg("history table \"%s\" is not a regular table",
+		                RelationGetRelationName(rel))));
+	}
+}
+
+/*
  * Compute the value of a virtual generated column, which isn't stored in the
  * table.
  *
  * rel:     the table.
  * attnum:  the number of the column.
  * slot:    a row of the table.
- * estate:  the executor state in which to do it.  The result lives as long.
+ * estate:  the executor state in which to do it.  The result lives until this
+ *          is freed.
  * is_null: gets whether the value is NULL.
  *
  * Returns the value.
@@ -560,8 +577,8 @@ static Datum ComputeVirtualColumn(Relation rel, AttrNumber attnum, TupleTableSlo
  * The owner of the table may have given it triggers, constraints and indexes,
  * and with them functions that run for each new row.  Those must not run with
  * the privileges of the extension's owner, which write_history() has, so this
- * switches to the owner of the table.  But that role has only SELECT on the
- * table.  So do what the workers of logical replication do, and insert the row
+ * switches to the owner of the table.  But we grant that role only SELECT on
+ * the table.  So do what the workers of logical replication do, and insert the row
  * without an INSERT statement: this doesn't check privileges, and also ignores
  * row-level security, rules and statement-level triggers.
  *
@@ -800,6 +817,7 @@ Datum write_history(PG_FUNCTION_ARGS) {
 	if (OidIsValid(history_id)) {
 		Relation history_rel = table_open(history_id, RowExclusiveLock);
 
+		RequireRegularTable(history_rel);
 		InsertIntoHistory(rel, trigdata->tg_trigslot, history_rel, end_name, GetRowStart(typeid));
 
 		/* Keep the lock until end of transaction */
@@ -831,28 +849,52 @@ Datum truncate_system_versioning(PG_FUNCTION_ARGS) {
 
 	history_id = GetHistoryTable(trigdata->tg_relation);
 	if (OidIsValid(history_id)) {
-		Relation history_rel = table_open(history_id, AccessExclusiveLock);
-		List    *relids      = list_make1_oid(history_id);
-		Oid      save_userid;
-		int      save_sec_context;
+		List     *rels          = NIL;
+		List     *relids        = NIL;
+		List     *relids_logged = NIL;
+		ListCell *lc;
+		Relation  history_rel;
+		Oid       save_userid;
+		int       save_sec_context;
 
-		CheckTableNotInUse(history_rel, "TRUNCATE");
+		/* Like TRUNCATE, include the tables that inherit from the history table */
+		LockRelationOid(history_id, AccessExclusiveLock);
+		foreach(lc, find_all_inheritors(history_id, AccessExclusiveLock, NULL)) {
+			Oid      relid = lfirst_oid(lc);
+			Relation rel   = table_open(relid, NoLock);
+
+			/* Nobody can read a temporary table of another session */
+			if (RELATION_IS_OTHER_TEMP(rel)) {
+				table_close(rel, NoLock);
+				continue;
+			}
+
+			RequireRegularTable(rel);
+			CheckTableNotInUse(rel, "TRUNCATE");
+			rels   = lappend(rels, rel);
+			relids = lappend_oid(relids, relid);
+			if (RelationIsLogicallyLogged(rel)) {
+				relids_logged = lappend_oid(relids_logged, relid);
+			}
+		}
 
 		/*
 		 * This fires the TRUNCATE triggers of the history table.  As in
-		 * InsertIntoHistory(), they must run as the owner of that table, which
-		 * doesn't have the privilege to TRUNCATE it.  This doesn't check that.
+		 * InsertIntoHistory(), they must run as the owner of that table, whom we
+		 * don't grant the privilege to TRUNCATE it.  This doesn't check that.
 		 */
+		history_rel = linitial(rels);
+		Assert(RelationGetRelid(history_rel) == history_id);
 		GetUserIdAndSecContext(&save_userid, &save_sec_context);
 		SetUserIdAndSecContext(history_rel->rd_rel->relowner,
 		                       save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
-		ExecuteTruncateGuts(list_make1(history_rel), relids,
-		                    RelationIsLogicallyLogged(history_rel) ? relids : NIL,
-		                    DROP_RESTRICT, false, false);
+		ExecuteTruncateGuts(rels, relids, relids_logged, DROP_RESTRICT, false, false);
 		SetUserIdAndSecContext(save_userid, save_sec_context);
 
-		/* Keep the lock until end of transaction */
-		table_close(history_rel, NoLock);
+		/* Keep the locks until end of transaction */
+		foreach(lc, rels) {
+			table_close((Relation) lfirst(lc), NoLock);
+		}
 	}
 
 	return PointerGetDatum(NULL);

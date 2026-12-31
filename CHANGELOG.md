@@ -42,6 +42,11 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - Rules and statement-level `INSERT` triggers on a history table no longer
     apply when an `UPDATE` or `DELETE` writes to it.  Row-level triggers do.
 
+  - A history table must be a regular table.  `add_system_versioning()` demands
+    that since 7.0.0.  If a database still uses a partitioned history table that
+    an older version accepted, `UPDATE` and `DELETE` on its table fail as soon as
+    the new library is installed.
+
 ### Security
 
   - The triggers, constraints and index expressions of a history table run with

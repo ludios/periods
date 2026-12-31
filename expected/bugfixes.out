@@ -765,3 +765,33 @@ DETAIL:  drop cascades to table b33a.spoils
 drop cascades to table b33a.base
 DROP ROLE b33_victim;
 DROP ROLE b33_attacker;
+/* Before 7.0.0, a history table could be of any kind, but we can write only to a regular one. */
+CREATE TABLE odd_history (id integer);
+SELECT periods.add_system_time_period('odd_history');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('odd_history');
+NOTICE:  history table "public.odd_history_history" created for "public.odd_history", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+INSERT INTO odd_history VALUES (1);
+CREATE TABLE odd_history_partitioned (LIKE odd_history_history) PARTITION BY RANGE (system_time_end);
+UPDATE periods.system_versioning SET history_table_name = 'odd_history_partitioned' WHERE table_name = 'odd_history'::regclass;
+UPDATE odd_history SET id = 2;
+ERROR:  history table "odd_history_partitioned" is not a regular table
+TRUNCATE odd_history;
+ERROR:  history table "odd_history_partitioned" is not a regular table
+UPDATE periods.system_versioning SET history_table_name = 'odd_history_history' WHERE table_name = 'odd_history'::regclass;
+SELECT periods.drop_system_versioning('odd_history', drop_behavior => 'CASCADE', purge => true);
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+DROP TABLE odd_history, odd_history_partitioned;
