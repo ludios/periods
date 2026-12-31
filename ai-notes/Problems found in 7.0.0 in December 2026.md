@@ -13,8 +13,6 @@ The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-1
 - **ADD COLUMN on a versioned table succeeds, and the history silently lacks the column** (also in 1.2). The README's procedure avoids it. `add_system_versioning()` already has a query that compares the columns, which `health_checks()` could use too.
 - **A REPEATABLE READ transaction whose snapshot is older than `add_system_versioning()`**, but not older than `add_system_time_period()`, writes its changes without history (also in 1.2). If the snapshot is older than both, the write fails.
 - **Two versions of a row can be valid at the same time** (also in 1.2). If a transaction starts, then another one deletes a row and commits, and then the first one inserts a row with the same key, the new row starts (at the time of the first transaction) before the old one ends. An UPDATE or DELETE in that situation fails with `invalid row version`, but an INSERT has no old row to compare with.
-- **Existing columns with a NOT NULL constraint that is NOT VALID** (new in PostgreSQL 18) are accepted by `add_system_time_period()` even if they contain NULL. An UPDATE or DELETE of such a row then fails with `unexpected NULL in period start column`. The function looks only at `attnotnull`.
-- **A table can become the history table and get a period of its own** if `add_system_versioning()` and `add_system_time_period()` run at the same time in two sessions. Its rows then end at infinity.
 - **ALTER TABLE ... DISABLE TRIGGER** on a versioned table is allowed, and the changes made after it aren't in the history.
 - TRUNCATE of a versioned table truncates its history too. This is upstream's design.
 

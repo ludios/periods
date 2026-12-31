@@ -99,6 +99,10 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - A table can no longer become a history table and get a period of its own if
     two sessions do that at the same time.
 
+  - `add_system_time_period()` validates a `NOT NULL` constraint of the start or
+    end column that is `NOT VALID`.  Previously, it accepted rows with a NULL
+    there, and a later `UPDATE` or `DELETE` of such a row failed.
+
   - A renamed infinity check of a period on `date` or `timestamp` columns is
     recognized.
 

@@ -613,7 +613,12 @@ BEGIN
     /* The standard says that the columns must not exist already, but we don't obey that rule for now. */
 
     /* Get start column information */
-    SELECT a.attnum, a.atttypid, a.attnotnull
+    SELECT a.attnum, a.atttypid,
+           a.attnotnull AND NOT EXISTS (
+               SELECT FROM pg_catalog.pg_constraint AS c
+               WHERE (c.conrelid, c.contype) = (a.attrelid, 'n')
+                 AND c.conkey = ARRAY[a.attnum]
+                 AND NOT c.convalidated)
     INTO start_attnum, start_type, start_notnull
     FROM pg_catalog.pg_attribute AS a
     WHERE (a.attrelid, a.attname) = (table_class, start_column_name);
@@ -640,7 +645,12 @@ BEGIN
     END IF;
 
     /* Get end column information */
-    SELECT a.attnum, a.atttypid, a.attnotnull
+    SELECT a.attnum, a.atttypid,
+           a.attnotnull AND NOT EXISTS (
+               SELECT FROM pg_catalog.pg_constraint AS c
+               WHERE (c.conrelid, c.contype) = (a.attrelid, 'n')
+                 AND c.conkey = ARRAY[a.attnum]
+                 AND NOT c.convalidated)
     INTO end_attnum, end_type, end_notnull
     FROM pg_catalog.pg_attribute AS a
     WHERE (a.attrelid, a.attname) = (table_class, end_column_name);
@@ -677,7 +687,8 @@ BEGIN
     END CASE;
 
     /*
-     * Period columns must not be nullable.
+     * Period columns must not be nullable.  This also validates a NOT NULL
+     * constraint that is NOT VALID.
      */
     IF NOT start_notnull THEN
         alter_commands := alter_commands || format('ALTER COLUMN %I SET NOT NULL', start_column_name);

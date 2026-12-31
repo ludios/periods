@@ -84,3 +84,13 @@ SELECT periods.add_system_versioning('nested');
 SELECT periods.add_system_time_period('nested_history', 'start2', 'end2'); -- fails
 SELECT periods.drop_system_versioning('nested', drop_behavior => 'CASCADE', purge => true);
 DROP TABLE nested;
+
+/* A NOT NULL constraint that existing rows violate isn't enough */
+CREATE TABLE not_valid (id integer, s timestamp with time zone, e timestamp with time zone);
+INSERT INTO not_valid VALUES (1, NULL, 'infinity');
+ALTER TABLE not_valid ADD CONSTRAINT s_not_null NOT NULL s NOT VALID;
+SELECT periods.add_system_time_period('not_valid', 's', 'e'); -- fails
+UPDATE not_valid SET s = '-infinity';
+SELECT periods.add_system_time_period('not_valid', 's', 'e');
+SELECT convalidated FROM pg_constraint WHERE conname = 's_not_null';
+DROP TABLE not_valid;
