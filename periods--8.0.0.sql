@@ -1831,7 +1831,7 @@ BEGIN
                OR sv.history_table_name IN (TABLE altered)))
     LOOP
         RAISE EXCEPTION '%', problem
-            USING HINT = 'Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.';
+            USING HINT = 'In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().';
     END LOOP;
 
     /* Reject GRANT and REVOKE commands that name a history object and disagree with its table */

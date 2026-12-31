@@ -79,22 +79,22 @@ NOTICE:  history table "public.same_columns_history" created for "public.same_co
 
 ALTER TABLE same_columns ADD COLUMN extra text; -- fails
 ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: extra
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns_history ADD COLUMN extra text; -- fails
 ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: extra
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns RENAME COLUMN val TO value; -- fails
 ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: val, value
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns RENAME COLUMN system_time_end TO valid_to; -- fails
 ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: system_time_end, valid_to
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns_parent ADD COLUMN extra text; -- fails
 ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: extra
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns_parent RENAME COLUMN id TO key; -- fails
 ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: id, key
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns ALTER COLUMN val SET DEFAULT 'x', ALTER COLUMN val SET NOT NULL;
 BEGIN;
 SELECT periods.drop_system_versioning('same_columns');
@@ -120,22 +120,22 @@ COMMIT;
 /* Its triggers must be enabled, and mustn't be replaced */
 ALTER TABLE same_columns DISABLE TRIGGER same_columns_system_time_write_history; -- fails
 ERROR:  table "public.same_columns" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER INSERT OR DELETE OR UPDATE ON public.same_columns FOR EACH ROW EXECUTE FUNCTION periods.write_history()
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns DISABLE TRIGGER USER; -- fails
 ERROR:  table "public.same_columns" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER INSERT OR DELETE OR UPDATE ON public.same_columns FOR EACH ROW EXECUTE FUNCTION periods.write_history()
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns ENABLE REPLICA TRIGGER same_columns_truncate; -- fails
 ERROR:  table "public.same_columns" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER TRUNCATE ON public.same_columns FOR EACH STATEMENT EXECUTE FUNCTION periods.truncate_system_versioning()
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 ALTER TABLE same_columns ENABLE ALWAYS TRIGGER same_columns_truncate;
 CREATE OR REPLACE TRIGGER same_columns_system_time_write_history AFTER INSERT OR UPDATE OR DELETE ON same_columns
     FOR EACH ROW WHEN (false) EXECUTE FUNCTION periods.write_history(); -- fails
 ERROR:  table "public.same_columns" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER INSERT OR DELETE OR UPDATE ON public.same_columns FOR EACH ROW EXECUTE FUNCTION periods.write_history()
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 CREATE OR REPLACE TRIGGER same_columns_truncate AFTER TRUNCATE ON same_columns
     FOR EACH STATEMENT EXECUTE FUNCTION suppress_redundant_updates_trigger(); -- fails
 ERROR:  table "public.same_columns" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER TRUNCATE ON public.same_columns FOR EACH STATEMENT EXECUTE FUNCTION periods.truncate_system_versioning()
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 CREATE TRIGGER other BEFORE UPDATE ON same_columns FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger();
 ALTER TABLE same_columns DISABLE TRIGGER other;
 BEGIN;
@@ -168,7 +168,7 @@ ALTER TABLE unrelated ADD COLUMN val text;
 DROP TABLE unrelated;
 ALTER TABLE same_columns ALTER COLUMN val DROP DEFAULT; -- fails
 ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: unnoticed
-HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+HINT:  In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().
 SELECT periods.drop_system_time_period('same_columns', 'CASCADE', true);
 NOTICE:  trigger "same_columns_truncate" for relation "public.same_columns" does not exist, skipping
  drop_system_time_period 

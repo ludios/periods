@@ -1495,7 +1495,7 @@ BEGIN
                OR sv.history_table_name IN (TABLE altered)))
     LOOP
         RAISE EXCEPTION '%', problem
-            USING HINT = 'Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.';
+            USING HINT = 'In one transaction, call periods.drop_system_versioning(), run this command, correct whatever still causes this error, and call periods.add_system_versioning().';
     END LOOP;
 
     /* Reject GRANT and REVOKE commands that name a history object and disagree with its table */
@@ -1608,7 +1608,7 @@ DROP TABLE periods.for_portion_views, periods.foreign_keys, periods.unique_keys;
 
 DROP TYPE periods.fk_actions, periods.fk_match_types;
 
-/* Older versions allowed changes after which the history is incomplete */
+/* Older versions allowed changes that make the history incomplete from then on */
 DO
 $do$
 DECLARE
@@ -1618,7 +1618,7 @@ BEGIN
         SELECT periods._versioning_problems(ARRAY(SELECT sv.table_name FROM periods.system_versioning AS sv))
     LOOP
         RAISE WARNING '%', problem
-            USING HINT = 'The history is incomplete. Call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().';
+            USING HINT = 'The history may be incomplete. In one transaction, call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().';
     END LOOP;
 END;
 $do$;

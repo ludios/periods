@@ -172,9 +172,9 @@ SELECT extversion FROM pg_extension WHERE extname = 'periods';
 
 ALTER EXTENSION periods UPDATE;
 WARNING:  table "public.upg_incomplete" and its history table "public.upg_incomplete_history" must have the same columns, but these differ: extra
-HINT:  The history is incomplete. Call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().
+HINT:  The history may be incomplete. In one transaction, call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().
 WARNING:  table "public.upg_incomplete" must have this trigger enabled because it has SYSTEM VERSIONING: AFTER INSERT OR DELETE OR UPDATE ON public.upg_incomplete FOR EACH ROW EXECUTE FUNCTION periods.write_history()
-HINT:  The history is incomplete. Call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().
+HINT:  The history may be incomplete. In one transaction, call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().
 WARNING:  history table "public.upg_history" now has row-level security, because table "public.upg" has it
 HINT:  The policies of the table don't apply to the history table. Create policies on it for the roles that should see the history.
 SELECT extversion FROM pg_extension WHERE extname = 'periods';
