@@ -161,6 +161,15 @@ TRUNCATE mallory.t;
 RESET SESSION AUTHORIZATION;
 SELECT count(*) FROM mallory.t_history;
 
+/* The names of roles must not be mistaken for SQL */
+CREATE ROLE "periods_alice; ALTER ROLE periods_mallory SUPERUSER";
+SET SESSION AUTHORIZATION periods_mallory;
+GRANT SELECT ON mallory.t TO "periods_alice; ALTER ROLE periods_mallory SUPERUSER";
+REVOKE SELECT ON mallory.t FROM "periods_alice; ALTER ROLE periods_mallory SUPERUSER";
+RESET SESSION AUTHORIZATION;
+SELECT rolname, rolsuper FROM pg_catalog.pg_roles WHERE rolname ~ '^periods_mallory' ORDER BY rolname;
+DROP ROLE "periods_alice; ALTER ROLE periods_mallory SUPERUSER";
+
 DROP SCHEMA mallory CASCADE;
 DROP SCHEMA alice CASCADE;
 DROP ROLE periods_alice;

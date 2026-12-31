@@ -178,6 +178,81 @@ DELETE FROM retention_history;
 SELECT periods.drop_system_versioning('retention', drop_behavior => 'CASCADE', purge => true);
 DROP TABLE retention CASCADE;
 
+/* The history objects have the same readers as the table, however those got the privilege */
+
+CREATE ROLE "periods acl, 4";
+CREATE ROLE periods_acl_superuser SUPERUSER;
+CREATE TABLE readers (value integer);
+CREATE TABLE unrelated (value integer);
+SELECT periods.add_system_time_period('readers');
+SELECT periods.add_system_versioning('readers');
+
+CREATE FUNCTION show_readers(OUT object_name name, OUT readers text)
+ RETURNS SETOF record
+ LANGUAGE sql
+AS $$
+    SELECT o.name, string_agg(CASE acl.grantee WHEN 0 THEN 'PUBLIC' ELSE acl.grantee::regrole::text END || ' ' || acl.privilege_type, ', ' ORDER BY acl.grantee::regrole::text)
+    FROM (
+        SELECT c.relname, c.relacl FROM pg_class AS c WHERE c.oid IN ('readers'::regclass, 'readers_history'::regclass, 'readers_with_history'::regclass)
+        UNION ALL
+        SELECT p.proname, p.proacl FROM pg_proc AS p WHERE p.oid = 'readers__as_of'::regproc
+    ) AS o (name, acl)
+    CROSS JOIN LATERAL aclexplode(o.acl) AS acl
+    WHERE acl.grantee <> (SELECT c.relowner FROM pg_class AS c WHERE c.oid = 'readers'::regclass)
+    GROUP BY o.name
+    ORDER BY o.name COLLATE "C";
+$$;
+
+-- A name that needs quotes, and roles that can read the history already
+GRANT SELECT ON TABLE readers TO "periods acl, 4", periods_acl_superuser, PUBLIC;
+GRANT SELECT ON TABLE readers TO periods_acl_1;
+SELECT * FROM show_readers();
+GRANT SELECT ON TABLE unrelated TO periods_acl_1;
+REVOKE SELECT ON TABLE unrelated FROM periods_acl_1;
+REVOKE SELECT ON TABLE readers FROM PUBLIC;
+SELECT * FROM show_readers();
+
+-- A role that loses a privilege with it, but not through REVOKE
+DROP OWNED BY periods_acl_superuser;
+SELECT * FROM show_readers();
+
+-- A role that passes on the privilege.  It can do that only with the table
+GRANT SELECT ON TABLE readers_history TO periods_acl_1 WITH GRANT OPTION; -- fail
+GRANT SELECT ON TABLE readers TO periods_acl_1 WITH GRANT OPTION;
+SET ROLE TO periods_acl_1;
+GRANT SELECT ON TABLE readers TO periods_acl_2;
+RESET ROLE;
+SELECT * FROM show_readers();
+REVOKE SELECT ON TABLE readers FROM periods_acl_1 CASCADE;
+SELECT * FROM show_readers();
+
+-- Differences that arose without event triggers don't matter to a command on another table, which removes them
+SET event_triggers TO off;
+GRANT INSERT, SELECT ON TABLE readers_history TO periods_acl_1;
+REVOKE EXECUTE ON FUNCTION readers__as_of(timestamp with time zone) FROM "periods acl, 4";
+RESET event_triggers;
+SELECT * FROM show_readers();
+GRANT SELECT ON TABLE unrelated TO periods_acl_1;
+SELECT * FROM show_readers();
+
+-- While a dump is being restored, each history object gets its privileges from the dump
+SET check_function_bodies TO off;
+SET row_security TO off;
+GRANT SELECT ON TABLE readers_history TO periods_acl_2;
+SELECT * FROM show_readers();
+GRANT SELECT ON TABLE readers TO periods_acl_2;
+GRANT SELECT ON TABLE readers_with_history TO periods_acl_2;
+GRANT EXECUTE ON FUNCTION readers__as_of(timestamp with time zone) TO periods_acl_2;
+SELECT * FROM show_readers();
+RESET row_security;
+RESET check_function_bodies;
+
+SELECT periods.drop_system_versioning('readers', drop_behavior => 'CASCADE', purge => true);
+DROP FUNCTION show_readers();
+DROP TABLE readers, unrelated;
+DROP ROLE "periods acl, 4";
+DROP ROLE periods_acl_superuser;
+
 /* Clean up */
 
 DROP ROLE periods_acl_1;

@@ -57,7 +57,21 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
     VERSIONING of any table.  Conversely, a `SECURITY DEFINER` function that
     belongs to the owner of a table may now call them for that table.
 
+  - `GRANT` and `REVOKE` on a table with SYSTEM VERSIONING treat the name of a
+    role as a name.  Previously, they pasted it into a command that ran with the
+    privileges of the extension's owner.  So a role with `CREATEROLE` could
+    become superuser, and a role like `"app-user"` couldn't get access.
+
 ### Fixed
+
+  - A `GRANT` or `REVOKE` no longer fails because of a table that it isn't about.
+    That happened, for example, after a `GRANT SELECT` on a table with SYSTEM
+    VERSIONING to a superuser, or to a role that could read the table already
+    through another role.  The privileges on the history objects now follow
+    those on the table exactly, also after `DROP OWNED`.
+
+  - Restoring a dump of version 8.0.0 no longer fails at `GRANT` and `REVOKE`
+    commands.
 
   - DDL no longer waits for transactions that have altered an unrelated table
     with a period.  Previously, even `CREATE TEMP TABLE` waited, and two such

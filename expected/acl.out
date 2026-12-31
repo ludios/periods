@@ -518,6 +518,160 @@ SELECT periods.drop_system_versioning('retention', drop_behavior => 'CASCADE', p
 (1 row)
 
 DROP TABLE retention CASCADE;
+/* The history objects have the same readers as the table, however those got the privilege */
+CREATE ROLE "periods acl, 4";
+CREATE ROLE periods_acl_superuser SUPERUSER;
+CREATE TABLE readers (value integer);
+CREATE TABLE unrelated (value integer);
+SELECT periods.add_system_time_period('readers');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('readers');
+NOTICE:  history table "public.readers_history" created for "public.readers", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+CREATE FUNCTION show_readers(OUT object_name name, OUT readers text)
+ RETURNS SETOF record
+ LANGUAGE sql
+AS $$
+    SELECT o.name, string_agg(CASE acl.grantee WHEN 0 THEN 'PUBLIC' ELSE acl.grantee::regrole::text END || ' ' || acl.privilege_type, ', ' ORDER BY acl.grantee::regrole::text)
+    FROM (
+        SELECT c.relname, c.relacl FROM pg_class AS c WHERE c.oid IN ('readers'::regclass, 'readers_history'::regclass, 'readers_with_history'::regclass)
+        UNION ALL
+        SELECT p.proname, p.proacl FROM pg_proc AS p WHERE p.oid = 'readers__as_of'::regproc
+    ) AS o (name, acl)
+    CROSS JOIN LATERAL aclexplode(o.acl) AS acl
+    WHERE acl.grantee <> (SELECT c.relowner FROM pg_class AS c WHERE c.oid = 'readers'::regclass)
+    GROUP BY o.name
+    ORDER BY o.name COLLATE "C";
+$$;
+-- A name that needs quotes, and roles that can read the history already
+GRANT SELECT ON TABLE readers TO "periods acl, 4", periods_acl_superuser, PUBLIC;
+GRANT SELECT ON TABLE readers TO periods_acl_1;
+SELECT * FROM show_readers();
+     object_name      |                                            readers                                             
+----------------------+------------------------------------------------------------------------------------------------
+ readers              | "periods acl, 4" SELECT, PUBLIC SELECT, periods_acl_1 SELECT, periods_acl_superuser SELECT
+ readers__as_of       | "periods acl, 4" EXECUTE, PUBLIC EXECUTE, periods_acl_1 EXECUTE, periods_acl_superuser EXECUTE
+ readers_history      | "periods acl, 4" SELECT, PUBLIC SELECT, periods_acl_1 SELECT, periods_acl_superuser SELECT
+ readers_with_history | "periods acl, 4" SELECT, PUBLIC SELECT, periods_acl_1 SELECT, periods_acl_superuser SELECT
+(4 rows)
+
+GRANT SELECT ON TABLE unrelated TO periods_acl_1;
+REVOKE SELECT ON TABLE unrelated FROM periods_acl_1;
+REVOKE SELECT ON TABLE readers FROM PUBLIC;
+SELECT * FROM show_readers();
+     object_name      |                                    readers                                     
+----------------------+--------------------------------------------------------------------------------
+ readers              | "periods acl, 4" SELECT, periods_acl_1 SELECT, periods_acl_superuser SELECT
+ readers__as_of       | "periods acl, 4" EXECUTE, periods_acl_1 EXECUTE, periods_acl_superuser EXECUTE
+ readers_history      | "periods acl, 4" SELECT, periods_acl_1 SELECT, periods_acl_superuser SELECT
+ readers_with_history | "periods acl, 4" SELECT, periods_acl_1 SELECT, periods_acl_superuser SELECT
+(4 rows)
+
+-- A role that loses a privilege with it, but not through REVOKE
+DROP OWNED BY periods_acl_superuser;
+SELECT * FROM show_readers();
+     object_name      |                     readers                     
+----------------------+-------------------------------------------------
+ readers              | "periods acl, 4" SELECT, periods_acl_1 SELECT
+ readers__as_of       | "periods acl, 4" EXECUTE, periods_acl_1 EXECUTE
+ readers_history      | "periods acl, 4" SELECT, periods_acl_1 SELECT
+ readers_with_history | "periods acl, 4" SELECT, periods_acl_1 SELECT
+(4 rows)
+
+-- A role that passes on the privilege.  It can do that only with the table
+GRANT SELECT ON TABLE readers_history TO periods_acl_1 WITH GRANT OPTION; -- fail
+ERROR:  cannot grant the grant option for SELECT to "public.readers_history"; history objects are read-only
+GRANT SELECT ON TABLE readers TO periods_acl_1 WITH GRANT OPTION;
+SET ROLE TO periods_acl_1;
+GRANT SELECT ON TABLE readers TO periods_acl_2;
+RESET ROLE;
+SELECT * FROM show_readers();
+     object_name      |                                readers                                 
+----------------------+------------------------------------------------------------------------
+ readers              | "periods acl, 4" SELECT, periods_acl_1 SELECT, periods_acl_2 SELECT
+ readers__as_of       | "periods acl, 4" EXECUTE, periods_acl_1 EXECUTE, periods_acl_2 EXECUTE
+ readers_history      | "periods acl, 4" SELECT, periods_acl_1 SELECT, periods_acl_2 SELECT
+ readers_with_history | "periods acl, 4" SELECT, periods_acl_1 SELECT, periods_acl_2 SELECT
+(4 rows)
+
+REVOKE SELECT ON TABLE readers FROM periods_acl_1 CASCADE;
+SELECT * FROM show_readers();
+     object_name      |         readers          
+----------------------+--------------------------
+ readers              | "periods acl, 4" SELECT
+ readers__as_of       | "periods acl, 4" EXECUTE
+ readers_history      | "periods acl, 4" SELECT
+ readers_with_history | "periods acl, 4" SELECT
+(4 rows)
+
+-- Differences that arose without event triggers don't matter to a command on another table, which removes them
+SET event_triggers TO off;
+GRANT INSERT, SELECT ON TABLE readers_history TO periods_acl_1;
+REVOKE EXECUTE ON FUNCTION readers__as_of(timestamp with time zone) FROM "periods acl, 4";
+RESET event_triggers;
+SELECT * FROM show_readers();
+     object_name      |                               readers                               
+----------------------+---------------------------------------------------------------------
+ readers              | "periods acl, 4" SELECT
+ readers_history      | "periods acl, 4" SELECT, periods_acl_1 INSERT, periods_acl_1 SELECT
+ readers_with_history | "periods acl, 4" SELECT
+(3 rows)
+
+GRANT SELECT ON TABLE unrelated TO periods_acl_1;
+SELECT * FROM show_readers();
+     object_name      |         readers          
+----------------------+--------------------------
+ readers              | "periods acl, 4" SELECT
+ readers__as_of       | "periods acl, 4" EXECUTE
+ readers_history      | "periods acl, 4" SELECT
+ readers_with_history | "periods acl, 4" SELECT
+(4 rows)
+
+-- While a dump is being restored, each history object gets its privileges from the dump
+SET check_function_bodies TO off;
+SET row_security TO off;
+GRANT SELECT ON TABLE readers_history TO periods_acl_2;
+SELECT * FROM show_readers();
+     object_name      |                    readers                    
+----------------------+-----------------------------------------------
+ readers              | "periods acl, 4" SELECT
+ readers__as_of       | "periods acl, 4" EXECUTE
+ readers_history      | "periods acl, 4" SELECT, periods_acl_2 SELECT
+ readers_with_history | "periods acl, 4" SELECT
+(4 rows)
+
+GRANT SELECT ON TABLE readers TO periods_acl_2;
+GRANT SELECT ON TABLE readers_with_history TO periods_acl_2;
+GRANT EXECUTE ON FUNCTION readers__as_of(timestamp with time zone) TO periods_acl_2;
+SELECT * FROM show_readers();
+     object_name      |                     readers                     
+----------------------+-------------------------------------------------
+ readers              | "periods acl, 4" SELECT, periods_acl_2 SELECT
+ readers__as_of       | "periods acl, 4" EXECUTE, periods_acl_2 EXECUTE
+ readers_history      | "periods acl, 4" SELECT, periods_acl_2 SELECT
+ readers_with_history | "periods acl, 4" SELECT, periods_acl_2 SELECT
+(4 rows)
+
+RESET row_security;
+RESET check_function_bodies;
+SELECT periods.drop_system_versioning('readers', drop_behavior => 'CASCADE', purge => true);
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+DROP FUNCTION show_readers();
+DROP TABLE readers, unrelated;
+DROP ROLE "periods acl, 4";
+DROP ROLE periods_acl_superuser;
 /* Clean up */
 DROP ROLE periods_acl_1;
 DROP ROLE periods_acl_2;

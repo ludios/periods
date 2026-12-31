@@ -16,6 +16,9 @@
 #include "nodes/bitmapset.h"
 #include "parser/parse_relation.h"
 #include "rewrite/rewriteHandler.h"
+#include "tcop/deparse_utility.h"
+#include "utils/aclchk_internal.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/date.h"
 #include "utils/datum.h"
@@ -37,12 +40,14 @@ PGDLLEXPORT Datum generated_always_as_row_start_end(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum write_history(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum truncate_system_versioning(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum call_internal_function(PG_FUNCTION_ARGS);
+PGDLLEXPORT Datum grant_targets(PG_FUNCTION_ARGS);
 PGDLLEXPORT Datum outer_user(PG_FUNCTION_ARGS);
 
 PG_FUNCTION_INFO_V1(generated_always_as_row_start_end);
 PG_FUNCTION_INFO_V1(write_history);
 PG_FUNCTION_INFO_V1(truncate_system_versioning);
 PG_FUNCTION_INFO_V1(call_internal_function);
+PG_FUNCTION_INFO_V1(grant_targets);
 PG_FUNCTION_INFO_V1(outer_user);
 
 /* Define some SQLSTATEs that might not exist */
@@ -918,6 +923,32 @@ Datum call_internal_function(PG_FUNCTION_ARGS) {
 	fcinfo->isnull = internal->isnull;
 
 	return result;
+}
+
+/*
+ * The objects that a GRANT or REVOKE command is about.  With ALL TABLES IN
+ * SCHEMA, those are the tables that exist.
+ *
+ * Takes a pg_ddl_command.  Returns an array of OIDs, or NULL for any other
+ * command.
+ */
+Datum grant_targets(PG_FUNCTION_ARGS) {
+	CollectedCommand *command = (CollectedCommand *) PG_GETARG_POINTER(0);
+	List     *objects;
+	Datum    *oids;
+	ListCell *lc;
+
+	if (command->type != SCT_Grant) {
+		PG_RETURN_NULL();
+	}
+
+	objects = command->d.grant.istmt->objects;
+	oids    = (Datum *) palloc(list_length(objects) * sizeof(Datum));
+	foreach(lc, objects) {
+		oids[foreach_current_index(lc)] = ObjectIdGetDatum(lfirst_oid(lc));
+	}
+
+	PG_RETURN_ARRAYTYPE_P(construct_array_builtin(oids, list_length(objects), OIDOID));
 }
 
 /*

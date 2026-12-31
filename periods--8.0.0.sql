@@ -212,6 +212,167 @@ END;
 $function$;
 
 /*
+ * Return the OIDs of the objects that a GRANT or REVOKE command is about.
+ *
+ * command: from pg_event_trigger_ddl_commands(), whose other columns don't tell
+ *          this.
+ *
+ * Returns NULL for any other command.
+ */
+CREATE FUNCTION periods._grant_targets(command pg_ddl_command)
+ RETURNS oid[]
+ LANGUAGE c
+ STRICT
+AS 'MODULE_PATHNAME', 'grant_targets';
+
+/*
+ * Compare the privileges on the history objects with those on their tables.
+ *
+ * The history objects of a table are the history table, the view and the
+ * functions that add_system_versioning() made for it.  Whoever has been granted
+ * SELECT on the table must have been granted SELECT on the history table and
+ * the view, and EXECUTE on the functions.  Nobody may have been granted anything
+ * else, not even their owner.
+ *
+ * This looks at the access control lists, and doesn't ask what a role may do.
+ * A superuser or a member of another role may do more than was granted to it.
+ *
+ * Returns a row for each difference:
+ *
+ * table_name:   the table.
+ * object_id,
+ * object_type,
+ * object_name:  the history object, as TABLE or FUNCTION.
+ * privilege:    what the history object has too much or lacks, in the syntax of
+ *               GRANT and REVOKE.
+ * grantee:      the role, quoted for use in SQL.
+ * is_granted:   whether the history object has it, but shouldn't (true), or
+ *               the other way round (false).
+ */
+CREATE FUNCTION periods._wrong_privileges(
+    OUT table_name regclass,
+    OUT object_id oid,
+    OUT object_type text,
+    OUT object_name text,
+    OUT privilege text,
+    OUT grantee text,
+    OUT is_granted boolean)
+ RETURNS SETOF record
+ LANGUAGE sql
+ STABLE
+ SET search_path TO pg_catalog, pg_temp
+AS
+$function$
+WITH
+objects (table_name, object_id, object_type, privilege, acl) AS (
+    SELECT sv.table_name, c.oid, 'TABLE', 'SELECT',
+           COALESCE(c.relacl, acldefault('r', c.relowner))
+    FROM periods.system_versioning AS sv
+    JOIN pg_catalog.pg_class AS c ON c.oid IN (sv.history_table_name, sv.view_name)
+
+    UNION ALL
+
+    SELECT sv.table_name, p.oid, 'FUNCTION', 'EXECUTE',
+           COALESCE(p.proacl, acldefault('f', p.proowner))
+    FROM periods.system_versioning AS sv
+    JOIN pg_catalog.pg_proc AS p ON p.oid = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to]::regprocedure[])
+),
+wanted (object_id, privilege, grantee) AS (
+    SELECT o.object_id, o.privilege, acl.grantee
+    FROM objects AS o
+    JOIN pg_catalog.pg_class AS c ON c.oid = o.table_name
+    CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
+    WHERE acl.privilege_type = 'SELECT'
+),
+actual (object_id, privilege, grantee) AS (
+    SELECT o.object_id, u.privilege, acl.grantee
+    FROM objects AS o
+    CROSS JOIN LATERAL aclexplode(o.acl) AS acl
+    CROSS JOIN LATERAL (
+        VALUES (acl.privilege_type, true),
+               ('GRANT OPTION FOR ' || acl.privilege_type, acl.is_grantable)
+        ) AS u (privilege, is_granted)
+    WHERE u.is_granted
+)
+SELECT o.table_name, o.object_id, o.object_type,
+       CASE o.object_type WHEN 'TABLE' THEN o.object_id::regclass::text ELSE o.object_id::regprocedure::text END,
+       d.privilege,
+       CASE d.grantee WHEN 0 THEN 'PUBLIC' ELSE d.grantee::regrole::text END,
+       d.is_granted
+FROM (
+    SELECT a.*, true FROM (TABLE actual EXCEPT TABLE wanted) AS a
+    UNION ALL
+    SELECT w.*, false FROM (TABLE wanted EXCEPT TABLE actual) AS w
+) AS d (object_id, privilege, grantee, is_granted)
+JOIN objects AS o USING (object_id);
+$function$;
+
+/*
+ * Give the history objects of all tables the owners of those tables, and the
+ * privileges that _wrong_privileges() describes.
+ *
+ * This doesn't fire event triggers, because our own would reject these GRANT
+ * and REVOKE commands.
+ */
+CREATE FUNCTION periods._sync_history_objects()
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO pg_catalog, pg_temp
+ SET event_triggers TO off
+AS
+$function$
+#variable_conflict use_variable
+DECLARE
+    cmd text;
+BEGIN
+    /* A change of the owner changes the privileges too, so do this first */
+    FOR cmd IN
+        SELECT format('ALTER %s %s OWNER TO %s',
+            CASE ht.relkind
+                WHEN 'r' THEN 'TABLE'
+                WHEN 'v' THEN 'VIEW'
+            END,
+            ht.oid::regclass, t.relowner::regrole)
+        FROM periods.system_versioning AS sv
+        JOIN pg_catalog.pg_class AS t ON t.oid = sv.table_name
+        JOIN pg_catalog.pg_class AS ht ON ht.oid IN (sv.history_table_name, sv.view_name)
+        WHERE t.relowner <> ht.relowner
+
+        UNION ALL
+
+        SELECT format('ALTER FUNCTION %s OWNER TO %s', p.oid::regprocedure, t.relowner::regrole)
+        FROM periods.system_versioning AS sv
+        JOIN pg_catalog.pg_class AS t ON t.oid = sv.table_name
+        JOIN pg_catalog.pg_proc AS p ON p.oid = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to]::regprocedure[])
+        WHERE t.relowner <> p.proowner
+    LOOP
+        EXECUTE cmd;
+    END LOOP;
+
+    /* CASCADE takes a privilege also from those who got it through a grant option */
+    FOR cmd IN
+        SELECT format('REVOKE %s ON %s %s FROM %s CASCADE',
+                      wp.privilege, wp.object_type, wp.object_name, string_agg(wp.grantee, ', '))
+        FROM periods._wrong_privileges() AS wp
+        WHERE wp.is_granted
+        GROUP BY wp.privilege, wp.object_type, wp.object_name
+    LOOP
+        EXECUTE cmd;
+    END LOOP;
+
+    FOR cmd IN
+        SELECT format('GRANT %s ON %s %s TO %s',
+                      wp.privilege, wp.object_type, wp.object_name, string_agg(wp.grantee, ', '))
+        FROM periods._wrong_privileges() AS wp
+        WHERE NOT wp.is_granted
+        GROUP BY wp.privilege, wp.object_type, wp.object_name
+    LOOP
+        EXECUTE cmd;
+    END LOOP;
+END;
+$function$;
+
+/*
  * BEFORE INSERT OR UPDATE row trigger on a table with a SYSTEM_TIME period:
  * set the start column to the time of the transaction and the end column to
  * infinity.
@@ -749,14 +910,11 @@ $function$
 DECLARE
     schema_name name;
     table_name name;
-    table_owner regrole;
     persistence "char";
     kind "char";
     period_row periods.periods;
     history_table_id oid;
     history_kind "char";
-    sql text;
-    grantees text;
 BEGIN
     IF table_class IS NULL THEN
         RAISE EXCEPTION 'no table name specified';
@@ -780,8 +938,8 @@ BEGIN
 
     /* Must be a regular persistent base table. SQL:2016 11.29 SR 2 */
 
-    SELECT n.nspname, c.relname, c.relowner, c.relpersistence, c.relkind
-    INTO schema_name, table_name, table_owner, persistence, kind
+    SELECT n.nspname, c.relname, c.relpersistence, c.relkind
+    INTO schema_name, table_name, persistence, kind
     FROM pg_catalog.pg_class AS c
     JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.oid = table_class;
@@ -885,25 +1043,9 @@ BEGIN
             RAISE EXCEPTION 'base table "%" and history table "%" are not compatible',
                 table_class, history_table_id::regclass;
         END IF;
-
-        /* Make sure the owner is correct */
-        EXECUTE format('ALTER TABLE %s OWNER TO %s', history_table_id::regclass, table_owner);
-
-        /*
-         * Remove all privileges other than SELECT from everyone on the history
-         * table.  We do this without error because some privileges may have
-         * been added in order to do maintenance while we were disconnected.
-         *
-         * We start by doing the table owner because that will make sure we
-         * don't have NULL in pg_class.relacl.
-         */
-        --EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE %s FROM %I',
-            --history_table_id::regclass, table_owner);
     ELSE
         EXECUTE format('CREATE TABLE %1$I.%2$I (LIKE %1$I.%3$I)', schema_name, history_table_name, table_name);
         history_table_id := format('%I.%I', schema_name, history_table_name)::regclass;
-
-        EXECUTE format('ALTER TABLE %1$I.%2$I OWNER TO %3$s', schema_name, history_table_name, table_owner);
 
         RAISE NOTICE 'history table "%" created for "%", be sure to index it properly',
             history_table_id::regclass, table_class;
@@ -930,7 +1072,6 @@ BEGIN
            AND a.attnum > 0
            AND NOT a.attisdropped
         ));
-    EXECUTE format('ALTER VIEW %1$I.%2$I OWNER TO %3$s', schema_name, view_name, table_owner);
 
     /*
      * Create functions to simulate the system versioned grammar.  These must
@@ -946,8 +1087,6 @@ BEGIN
         $$, schema_name, function_as_of_name, view_name,
         format('SELECT * FROM %1$I.%2$I WHERE %3$I <= $1 AND %4$I > $1',
                schema_name, view_name, period_row.start_column_name, period_row.end_column_name));
-    EXECUTE format('ALTER FUNCTION %1$I.%2$I(timestamp with time zone) OWNER TO %3$s',
-        schema_name, function_as_of_name, table_owner);
 
     EXECUTE format(
         $$
@@ -959,8 +1098,6 @@ BEGIN
         $$, schema_name, function_between_name, view_name,
         format('SELECT * FROM %1$I.%2$I WHERE $1 <= $2 AND %4$I > $1 AND %3$I <= $2',
                schema_name, view_name, period_row.start_column_name, period_row.end_column_name));
-    EXECUTE format('ALTER FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone) OWNER TO %3$s',
-        schema_name, function_between_name, table_owner);
 
     EXECUTE format(
         $$
@@ -972,8 +1109,6 @@ BEGIN
         $$, schema_name, function_between_symmetric_name, view_name,
         format('SELECT * FROM %1$I.%2$I WHERE %4$I > least($1, $2) AND %3$I <= greatest($1, $2)',
                schema_name, view_name, period_row.start_column_name, period_row.end_column_name));
-    EXECUTE format('ALTER FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone) OWNER TO %3$s',
-        schema_name, function_between_symmetric_name, table_owner);
 
     EXECUTE format(
         $$
@@ -985,67 +1120,6 @@ BEGIN
         $$, schema_name, function_from_to_name, view_name,
         format('SELECT * FROM %1$I.%2$I WHERE $1 < $2 AND %4$I > $1 AND %3$I < $2',
                schema_name, view_name, period_row.start_column_name, period_row.end_column_name));
-    EXECUTE format('ALTER FUNCTION %1$I.%2$I(timestamp with time zone, timestamp with time zone) OWNER TO %3$s',
-        schema_name, function_from_to_name, table_owner);
-
-    /* Set privileges on history objects */
-    FOR sql IN
-        SELECT format('REVOKE ALL ON %s %s FROM %s',
-                      CASE object_type
-                          WHEN 'r' THEN 'TABLE'
-                          WHEN 'v' THEN 'TABLE'
-                          WHEN 'f' THEN 'FUNCTION'
-                      ELSE 'ERROR'
-                      END,
-                      string_agg(DISTINCT object_name, ', '),
-                      string_agg(DISTINCT quote_ident(COALESCE(a.rolname, 'public')), ', '))
-        FROM (
-            SELECT c.relkind AS object_type,
-                   c.oid::regclass::text AS object_name,
-                   acl.grantee AS grantee
-            FROM pg_catalog.pg_class AS c
-            JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-            CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
-            WHERE n.nspname = schema_name
-              AND c.relname IN (history_table_name, view_name)
-
-            UNION ALL
-
-            SELECT 'f',
-                   p.oid::regprocedure::text,
-                   acl.grantee
-            FROM pg_catalog.pg_proc AS p
-            CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) AS acl
-            WHERE p.oid = ANY (ARRAY[
-                    format('%I.%I(timestamp with time zone)', schema_name, function_as_of_name)::regprocedure,
-                    format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_name)::regprocedure,
-                    format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_symmetric_name)::regprocedure,
-                    format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_from_to_name)::regprocedure
-                ])
-        ) AS objects
-        LEFT JOIN pg_catalog.pg_authid AS a ON a.oid = objects.grantee
-        GROUP BY objects.object_type
-    LOOP
-        EXECUTE sql;
-    END LOOP;
-
-    FOR grantees IN
-        SELECT string_agg(quote_ident(COALESCE(a.rolname, 'public')), ', ')
-        FROM pg_catalog.pg_class AS c
-        CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
-        LEFT JOIN pg_catalog.pg_authid AS a ON a.oid = acl.grantee
-        WHERE c.oid = table_class
-          AND acl.privilege_type = 'SELECT'
-    LOOP
-        EXECUTE format('GRANT SELECT ON TABLE %1$I.%2$I, %1$I.%3$I TO %4$s',
-                       schema_name, history_table_name, view_name, grantees);
-        EXECUTE format('GRANT EXECUTE ON FUNCTION %s, %s, %s, %s TO %s',
-                       format('%I.%I(timestamp with time zone)', schema_name, function_as_of_name)::regprocedure,
-                       format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_name)::regprocedure,
-                       format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_symmetric_name)::regprocedure,
-                       format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_from_to_name)::regprocedure,
-                       grantees);
-    END LOOP;
 
     /* Register it */
     INSERT INTO periods.system_versioning (table_name, period_name, history_table_name, view_name,
@@ -1060,6 +1134,9 @@ BEGIN
         format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_symmetric_name),
         format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_from_to_name)
     );
+
+    /* So far, the new objects belong to the extension's owner */
+    PERFORM periods._sync_history_objects();
 END;
 $function$;
 
@@ -1567,7 +1644,6 @@ AS
 $function$
 #variable_conflict use_variable
 DECLARE
-    cmd text;
     r record;
 BEGIN
     /* Make sure that all of our tables are still persistent */
@@ -1618,200 +1694,38 @@ BEGIN
             r.fn, r.table_name;
     END LOOP;
 
-    /* Fix up history objects ownership */
-    FOR cmd IN
-        SELECT format('ALTER %s %s OWNER TO %s',
-            CASE ht.relkind
-                WHEN 'r' THEN 'TABLE'
-                WHEN 'v' THEN 'VIEW'
-            END,
-            ht.oid::regclass, t.relowner::regrole)
-        FROM periods.system_versioning AS sv
-        JOIN pg_catalog.pg_class AS t ON t.oid = sv.table_name
-        JOIN pg_catalog.pg_class AS ht ON ht.oid IN (sv.history_table_name, sv.view_name)
-        WHERE t.relowner <> ht.relowner
+    /*
+     * While a dump is being restored, leave the history objects alone.  The dump
+     * has the right privileges for each of them, but one command after another,
+     * and pg_restore --jobs runs several of those at the same time.  pg_dump and
+     * pg_restore both turn these settings off, which are on by default.
+     */
+    IF NOT current_setting('check_function_bodies')::boolean
+       AND NOT current_setting('row_security')::boolean
+    THEN
+        RETURN;
+    END IF;
 
-        UNION ALL
-
-        SELECT format('ALTER FUNCTION %s OWNER TO %s', p.oid::regprocedure, t.relowner::regrole)
-        FROM periods.system_versioning AS sv
-        JOIN pg_catalog.pg_class AS t ON t.oid = sv.table_name
-        JOIN pg_catalog.pg_proc AS p ON p.oid = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to]::regprocedure[])
-        WHERE t.relowner <> p.proowner
+    /* Reject GRANT and REVOKE commands that name a history object and disagree with its table */
+    FOR r IN
+        SELECT wp.*, wp.privilege = CASE wp.object_type WHEN 'TABLE' THEN 'SELECT' ELSE 'EXECUTE' END AS is_read_privilege
+        FROM pg_catalog.pg_event_trigger_ddl_commands() AS ddl
+        JOIN periods._wrong_privileges() AS wp ON wp.object_id = ANY (periods._grant_targets(ddl.command))
+        ORDER BY wp.object_name, wp.privilege, wp.grantee
     LOOP
-        EXECUTE cmd;
+        IF NOT r.is_granted THEN
+            RAISE EXCEPTION 'cannot revoke % directly from "%", revoke SELECT from "%" instead',
+                r.privilege, r.object_name, r.table_name;
+        ELSIF r.is_read_privilege THEN
+            RAISE EXCEPTION 'cannot grant % directly to "%"; grant SELECT to "%" instead',
+                r.privilege, r.object_name, r.table_name;
+        ELSE
+            RAISE EXCEPTION 'cannot grant % to "%"; history objects are read-only',
+                replace(r.privilege, 'GRANT OPTION FOR', 'the grant option for'), r.object_name;
+        END IF;
     END LOOP;
 
-    /* Check GRANTs */
-    IF EXISTS (
-        SELECT FROM pg_event_trigger_ddl_commands() AS ev_ddl
-        WHERE ev_ddl.command_tag = 'GRANT')
-    THEN
-        FOR r IN
-            SELECT *,
-                   EXISTS (
-                       SELECT
-                       FROM pg_catalog.pg_class AS _c
-                       CROSS JOIN LATERAL aclexplode(COALESCE(_c.relacl, acldefault('r', _c.relowner))) AS _acl
-                       WHERE _c.oid = objects.table_name
-                         AND _acl.grantee = objects.grantee
-                         AND _acl.privilege_type = 'SELECT'
-                   ) AS on_base_table
-            FROM (
-                SELECT sv.table_name,
-                       c.oid::regclass::text AS object_name,
-                       c.relkind AS object_type,
-                       acl.privilege_type,
-                       acl.privilege_type AS base_privilege_type,
-                       acl.grantee
-                FROM periods.system_versioning AS sv
-                JOIN pg_catalog.pg_class AS c ON c.oid IN (sv.history_table_name, sv.view_name)
-                CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
-
-                UNION ALL
-
-                SELECT sv.table_name,
-                       p.oid::regprocedure::text,
-                       'f',
-                       acl.privilege_type,
-                       'SELECT',
-                       acl.grantee
-                FROM periods.system_versioning AS sv
-                JOIN pg_catalog.pg_proc AS p ON p.oid = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to]::regprocedure[])
-                CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) AS acl
-            ) AS objects
-            ORDER BY object_name, object_type, privilege_type
-        LOOP
-            IF (r.object_type, r.privilege_type) NOT IN (('r', 'SELECT'), ('v', 'SELECT'), ('f', 'EXECUTE')) THEN
-                RAISE EXCEPTION 'cannot grant % to "%"; history objects are read-only',
-                    r.privilege_type, r.object_name;
-            END IF;
-
-            IF NOT r.on_base_table THEN
-                RAISE EXCEPTION 'cannot grant % directly to "%"; grant % to "%" instead',
-                    r.privilege_type, r.object_name, r.base_privilege_type, r.table_name;
-            END IF;
-        END LOOP;
-
-        /* Propagate GRANTs */
-        FOR cmd IN
-            SELECT format('GRANT %s ON %s %s TO %s',
-                          string_agg(DISTINCT privilege_type, ', '),
-                          object_type,
-                          string_agg(DISTINCT object_name, ', '),
-                          string_agg(DISTINCT COALESCE(a.rolname, 'public'), ', '))
-            FROM (
-                SELECT 'TABLE' AS object_type,
-                       hc.oid::regclass::text AS object_name,
-                       'SELECT' AS privilege_type,
-                       acl.grantee
-                FROM periods.system_versioning AS sv
-                JOIN pg_catalog.pg_class AS c ON c.oid = sv.table_name
-                CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
-                JOIN pg_catalog.pg_class AS hc ON hc.oid IN (sv.history_table_name, sv.view_name)
-                WHERE acl.privilege_type = 'SELECT'
-                  AND NOT has_table_privilege(acl.grantee, hc.oid, 'SELECT')
-
-                UNION ALL
-
-                SELECT 'FUNCTION',
-                       hp.oid::regprocedure::text,
-                       'EXECUTE',
-                       acl.grantee
-                FROM periods.system_versioning AS sv
-                JOIN pg_catalog.pg_class AS c ON c.oid = sv.table_name
-                CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
-                JOIN pg_catalog.pg_proc AS hp ON hp.oid = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to]::regprocedure[])
-                WHERE acl.privilege_type = 'SELECT'
-                  AND NOT has_function_privilege(acl.grantee, hp.oid, 'EXECUTE')
-            ) AS objects
-            LEFT JOIN pg_catalog.pg_authid AS a ON a.oid = objects.grantee
-            GROUP BY object_type
-        LOOP
-            EXECUTE cmd;
-        END LOOP;
-    END IF;
-
-    /* Check REVOKEs */
-    IF EXISTS (
-        SELECT FROM pg_event_trigger_ddl_commands() AS ev_ddl
-        WHERE ev_ddl.command_tag = 'REVOKE')
-    THEN
-        FOR r IN
-            SELECT sv.table_name,
-                   hc.oid::regclass::text AS object_name,
-                   acl.privilege_type,
-                   acl.privilege_type AS base_privilege_type
-            FROM periods.system_versioning AS sv
-            JOIN pg_catalog.pg_class AS c ON c.oid = sv.table_name
-            CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
-            JOIN pg_catalog.pg_class AS hc ON hc.oid IN (sv.history_table_name, sv.view_name)
-            WHERE acl.privilege_type = 'SELECT'
-              AND NOT EXISTS (
-                SELECT
-                FROM aclexplode(COALESCE(hc.relacl, acldefault('r', hc.relowner))) AS _acl
-                WHERE _acl.privilege_type = 'SELECT'
-                  AND _acl.grantee = acl.grantee)
-
-            UNION ALL
-
-            SELECT sv.table_name,
-                   hp.oid::regprocedure::text,
-                   'EXECUTE',
-                   'SELECT'
-            FROM periods.system_versioning AS sv
-            JOIN pg_catalog.pg_class AS c ON c.oid = sv.table_name
-            CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS acl
-            JOIN pg_catalog.pg_proc AS hp ON hp.oid = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to]::regprocedure[])
-            WHERE acl.privilege_type = 'SELECT'
-              AND NOT EXISTS (
-                SELECT
-                FROM aclexplode(COALESCE(hp.proacl, acldefault('f', hp.proowner))) AS _acl
-                WHERE _acl.privilege_type = 'EXECUTE'
-                  AND _acl.grantee = acl.grantee)
-
-            ORDER BY table_name, object_name
-        LOOP
-            RAISE EXCEPTION 'cannot revoke % directly from "%", revoke % from "%" instead',
-                r.privilege_type, r.object_name, r.base_privilege_type, r.table_name;
-        END LOOP;
-
-        /* Propagate REVOKEs */
-        FOR cmd IN
-            SELECT format('REVOKE %s ON %s %s FROM %s',
-                          string_agg(DISTINCT privilege_type, ', '),
-                          object_type,
-                          string_agg(DISTINCT object_name, ', '),
-                          string_agg(DISTINCT COALESCE(a.rolname, 'public'), ', '))
-            FROM (
-                SELECT 'TABLE' AS object_type,
-                       hc.oid::regclass::text AS object_name,
-                       'SELECT' AS privilege_type,
-                       hacl.grantee
-                FROM periods.system_versioning AS sv
-                JOIN pg_catalog.pg_class AS hc ON hc.oid IN (sv.history_table_name, sv.view_name)
-                CROSS JOIN LATERAL aclexplode(COALESCE(hc.relacl, acldefault('r', hc.relowner))) AS hacl
-                WHERE hacl.privilege_type = 'SELECT'
-                  AND NOT has_table_privilege(hacl.grantee, sv.table_name, 'SELECT')
-
-                UNION ALL
-
-                SELECT 'FUNCTION' AS object_type,
-                       hp.oid::regprocedure::text AS object_name,
-                       'EXECUTE' AS privilege_type,
-                       hacl.grantee
-                FROM periods.system_versioning AS sv
-                JOIN pg_catalog.pg_proc AS hp ON hp.oid = ANY (ARRAY[sv.func_as_of, sv.func_between, sv.func_between_symmetric, sv.func_from_to]::regprocedure[])
-                CROSS JOIN LATERAL aclexplode(COALESCE(hp.proacl, acldefault('f', hp.proowner))) AS hacl
-                WHERE hacl.privilege_type = 'EXECUTE'
-                  AND NOT has_table_privilege(hacl.grantee, sv.table_name, 'SELECT')
-            ) AS objects
-            LEFT JOIN pg_catalog.pg_authid AS a ON a.oid = objects.grantee
-            GROUP BY object_type
-        LOOP
-            EXECUTE cmd;
-        END LOOP;
-    END IF;
+    PERFORM periods._sync_history_objects();
 END;
 $function$;
 
@@ -1821,9 +1735,12 @@ REVOKE EXECUTE ON FUNCTION
     periods._choose_name(text[], text, text, integer),
     periods._drop_system_time_period(oid, regclass, periods.drop_behavior, boolean),
     periods._drop_system_versioning(oid, regclass, periods.drop_behavior, boolean),
+    periods._grant_targets(pg_ddl_command),
     periods._require_table_owner(oid, regclass),
     periods._serialize(oid, regclass),
-    periods._set_system_time_period_excluded_columns(oid, regclass, name[])
+    periods._set_system_time_period_excluded_columns(oid, regclass, name[]),
+    periods._sync_history_objects(),
+    periods._wrong_privileges()
 FROM PUBLIC;
 
 CREATE EVENT TRIGGER periods_drop_protection ON sql_drop EXECUTE FUNCTION periods.drop_protection();
