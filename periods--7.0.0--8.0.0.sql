@@ -1456,11 +1456,26 @@ ALTER TABLE periods.periods
 
 COMMENT ON TABLE periods.periods IS 'The main catalog for periods.  All "DDL" operations for periods must first call _serialize().';
 
-/* pg_restore --jobs can load the rows of these tables in any order */
-ALTER TABLE periods.system_time_periods
-    DROP CONSTRAINT system_time_periods_table_name_period_name_fkey;
-ALTER TABLE periods.system_versioning
-    DROP CONSTRAINT system_versioning_table_name_period_name_fkey;
+/*
+ * pg_restore --jobs can load the rows of these tables in any order, so they
+ * can't have foreign keys.  The names of those depend on the version of
+ * PostgreSQL that created them.
+ */
+DO
+$do$
+DECLARE
+    cmd text;
+BEGIN
+    FOR cmd IN
+        SELECT format('ALTER TABLE %s DROP CONSTRAINT %I', c.conrelid::regclass, c.conname)
+        FROM pg_catalog.pg_constraint AS c
+        WHERE c.conrelid IN ('periods.system_time_periods'::regclass, 'periods.system_versioning'::regclass)
+          AND c.contype = 'f'
+    LOOP
+        EXECUTE cmd;
+    END LOOP;
+END;
+$do$;
 
 REVOKE EXECUTE ON FUNCTION
     periods._add_system_time_period(oid, regclass, name, name, name, name, name, name, name, name[]),

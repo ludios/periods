@@ -72,6 +72,10 @@ CREATE VIEW extension_contents AS
 
 CREATE EXTENSION periods VERSION '7.0.0';
 
+/* PostgreSQL 11 and older named a foreign key after its first column only, and pg_upgrade keeps that name */
+ALTER TABLE periods.system_versioning
+    RENAME CONSTRAINT system_versioning_table_name_period_name_fkey TO system_versioning_table_name_fkey;
+
 /* A table with history from before the upgrade */
 CREATE TABLE upg (id integer PRIMARY KEY, val text);
 SELECT periods.add_system_time_period('upg');
