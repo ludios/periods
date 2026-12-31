@@ -83,6 +83,13 @@ SELECT periods.add_system_versioning('upg');
 INSERT INTO upg (id, val) VALUES (1, 'before');
 UPDATE upg SET val = 'before, updated';
 
+/* 7.0.0 allowed this, although the history lacks the column and later changes */
+CREATE TABLE upg_incomplete (id integer PRIMARY KEY);
+SELECT periods.add_system_time_period('upg_incomplete');
+SELECT periods.add_system_versioning('upg_incomplete');
+ALTER TABLE upg_incomplete ADD COLUMN extra text;
+ALTER TABLE upg_incomplete DISABLE TRIGGER upg_incomplete_system_time_write_history;
+
 /* 7.0.0 didn't carry the second GRANT and the row-level security over to the history */
 GRANT SELECT ON upg TO PUBLIC;
 GRANT SELECT ON upg TO pg_monitor;
@@ -112,6 +119,16 @@ SELECT extversion FROM pg_extension WHERE extname = 'periods';
 /* The upgrade does, and not in a way that makes pg_dump leave out the privileges */
 SELECT relrowsecurity, relacl::text ~ 'pg_monitor=r' AS has_grant FROM pg_class WHERE oid = 'upg_history'::regclass;
 SELECT count(*) FROM pg_init_privs WHERE (classoid, objoid) = ('pg_class'::regclass, 'upg_history'::regclass);
+
+/* What the upgrade warned about can be corrected */
+BEGIN;
+SELECT periods.drop_system_versioning('upg_incomplete');
+ALTER TABLE upg_incomplete_history ADD COLUMN extra text;
+ALTER TABLE upg_incomplete ENABLE TRIGGER upg_incomplete_system_time_write_history;
+SELECT periods.add_system_versioning('upg_incomplete');
+COMMIT;
+SELECT periods.drop_system_versioning('upg_incomplete', drop_behavior => 'CASCADE', purge => true);
+DROP TABLE upg_incomplete;
 
 /* Versioning goes on as before */
 UPDATE upg SET val = 'after';

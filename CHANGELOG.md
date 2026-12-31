@@ -39,6 +39,20 @@ Version 8.0.0.  Databases at 7.0.0 get it with `ALTER EXTENSION periods UPDATE`.
   - Only the extension's owner may call the functions in the schema `periods`
     whose name starts with `_`.
 
+  - A command fails if it makes the columns of a table with SYSTEM VERSIONING
+    differ from those of its history table, for example `ALTER TABLE … ADD
+    COLUMN`.  Previously, the history silently lacked an added column.  Call
+    `drop_system_versioning()` first, alter both tables, and then call
+    `add_system_versioning()`.
+
+  - A command fails if it disables one of the extension's triggers on a table
+    with SYSTEM VERSIONING, for example `ALTER TABLE … DISABLE TRIGGER ALL`.
+    Previously, the history silently lacked the changes made after that.
+
+    The upgrade warns about each table that has one of these two problems
+    already.  `ALTER TABLE` fails for such a table until the problem is
+    corrected.
+
   - Rules and statement-level `INSERT` triggers on a history table no longer
     apply when an `UPDATE` or `DELETE` writes to it.  Row-level triggers do.
 

@@ -61,3 +61,102 @@ SELECT periods.drop_system_versioning('reindexed', 'CASCADE', true);
 (1 row)
 
 DROP TABLE reindexed;
+/* A table with SYSTEM VERSIONING and its history table must have the same columns */
+CREATE TABLE same_columns_parent (id integer);
+CREATE TABLE same_columns (val text) INHERITS (same_columns_parent);
+SELECT periods.add_system_time_period('same_columns');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('same_columns');
+NOTICE:  history table "public.same_columns_history" created for "public.same_columns", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+ALTER TABLE same_columns ADD COLUMN extra text; -- fails
+ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: extra
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns_history ADD COLUMN extra text; -- fails
+ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: extra
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns RENAME COLUMN val TO value; -- fails
+ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: val, value
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns RENAME COLUMN system_time_end TO valid_to; -- fails
+ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: system_time_end, valid_to
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns_parent ADD COLUMN extra text; -- fails
+ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: extra
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns_parent RENAME COLUMN id TO key; -- fails
+ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: id, key
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns ALTER COLUMN val SET DEFAULT 'x', ALTER COLUMN val SET NOT NULL;
+BEGIN;
+SELECT periods.drop_system_versioning('same_columns');
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+ALTER TABLE same_columns_parent ADD COLUMN extra text;
+SAVEPOINT s;
+SELECT periods.add_system_versioning('same_columns'); -- fails
+ERROR:  base table "public.same_columns" and history table "public.same_columns_history" are not compatible
+DETAIL:  These columns differ: extra.
+ROLLBACK TO SAVEPOINT s;
+ALTER TABLE same_columns_history ADD COLUMN extra text;
+SELECT periods.add_system_versioning('same_columns');
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+COMMIT;
+/* Its triggers must be enabled */
+ALTER TABLE same_columns DISABLE TRIGGER same_columns_system_time_write_history; -- fails
+ERROR:  trigger "same_columns_system_time_write_history" on table "public.same_columns" must be enabled because it is used in SYSTEM VERSIONING
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns DISABLE TRIGGER USER; -- fails
+ERROR:  trigger "same_columns_system_time_generated_always" on table "public.same_columns" must be enabled because it is used in SYSTEM VERSIONING
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns ENABLE REPLICA TRIGGER same_columns_truncate; -- fails
+ERROR:  trigger "same_columns_truncate" on table "public.same_columns" must be enabled because it is used in SYSTEM VERSIONING
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+ALTER TABLE same_columns ENABLE ALWAYS TRIGGER same_columns_truncate;
+CREATE TRIGGER other BEFORE UPDATE ON same_columns FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger();
+ALTER TABLE same_columns DISABLE TRIGGER other;
+BEGIN;
+SELECT periods.drop_system_versioning('same_columns');
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+ALTER TABLE same_columns DISABLE TRIGGER USER;
+SELECT periods.add_system_versioning('same_columns'); -- fails
+ERROR:  trigger "same_columns_system_time_generated_always" on table "public.same_columns" must be enabled because it is used in SYSTEM VERSIONING
+ROLLBACK;
+/* A table that has such a problem already doesn't affect commands on other tables */
+RESET ROLE;
+SET event_triggers TO off;
+ALTER TABLE same_columns ADD COLUMN unnoticed text;
+RESET event_triggers;
+SET ROLE TO periods_unprivileged_user;
+CREATE TABLE unrelated (id integer);
+ALTER TABLE unrelated ADD COLUMN val text;
+DROP TABLE unrelated;
+ALTER TABLE same_columns ALTER COLUMN val DROP DEFAULT; -- fails
+ERROR:  table "public.same_columns" and its history table "public.same_columns_history" must have the same columns, but these differ: unnoticed
+HINT:  Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.
+SELECT periods.drop_system_time_period('same_columns', 'CASCADE', true);
+ drop_system_time_period 
+-------------------------
+ t
+(1 row)
+
+DROP TABLE same_columns, same_columns_parent;

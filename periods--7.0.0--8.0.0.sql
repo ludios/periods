@@ -75,6 +75,53 @@ CREATE OR REPLACE FUNCTION periods._execute_as_owner(table_name regclass, comman
  STRICT
 AS 'MODULE_PATHNAME', 'execute_as_owner';
 
+CREATE OR REPLACE FUNCTION periods._different_columns(regclass, regclass)
+ RETURNS text
+ LANGUAGE sql
+ STABLE
+ SET search_path TO pg_catalog, pg_temp
+AS
+$function$
+SELECT string_agg(DISTINCT quote_ident(c.attname), ', ')
+FROM (
+    SELECT a.attname
+    FROM pg_catalog.pg_attribute AS a
+    WHERE a.attrelid IN ($1, $2)
+      AND NOT a.attisdropped
+    GROUP BY a.attname, a.atttypid, a.atttypmod, a.attcollation
+    HAVING count(*) = 1
+) AS c;
+$function$;
+
+CREATE OR REPLACE FUNCTION periods._versioning_problems(table_names regclass[])
+ RETURNS SETOF text
+ LANGUAGE sql
+ STABLE
+ SET search_path TO pg_catalog, pg_temp
+AS
+$function$
+SELECT format('table "%s" and its history table "%s" must have the same columns, but these differ: %s',
+              sv.table_name, sv.history_table_name, d.columns)
+FROM periods.system_versioning AS sv
+CROSS JOIN LATERAL periods._different_columns(sv.table_name, sv.history_table_name) AS d (columns)
+WHERE sv.table_name = ANY (table_names)
+  AND d.columns IS NOT NULL
+
+UNION ALL
+
+/* A trigger is enabled in normal sessions if tgenabled is "O" (the default) or "A" (always) */
+SELECT format('trigger "%s" on table "%s" must be enabled because it is used in SYSTEM VERSIONING',
+              t.tgname, sv.table_name)
+FROM periods.system_versioning AS sv
+JOIN periods.system_time_periods AS stp ON stp.table_name = sv.table_name
+JOIN pg_catalog.pg_trigger AS t
+        ON t.tgrelid = sv.table_name
+       AND t.tgname IN (stp.generated_always_trigger, stp.write_history_trigger, stp.truncate_trigger)
+WHERE sv.table_name = ANY (table_names)
+  AND t.tgenabled NOT IN ('O', 'A')
+ORDER BY 1;
+$function$;
+
 CREATE OR REPLACE FUNCTION periods._grant_targets(command pg_ddl_command)
  RETURNS oid[]
  LANGUAGE c
@@ -751,6 +798,8 @@ DECLARE
     period_row periods.periods;
     history_table_id oid;
     history_kind "char";
+    different_columns text;
+    problem text;
 BEGIN
     IF table_class IS NULL THEN
         RAISE EXCEPTION 'no table name specified';
@@ -851,31 +900,12 @@ BEGIN
             RAISE EXCEPTION 'history tables for SYSTEM VERSIONING cannot have periods';
         END IF;
 
-        /*
-         * The query to the attributes is harder than one would think because
-         * we need to account for dropped columns.  Basically what we're
-         * looking for is that all columns have the same name, type, and
-         * collation.
-         */
-        IF EXISTS (
-            WITH
-            L (attname, atttypid, atttypmod, attcollation) AS (
-                SELECT a.attname, a.atttypid, a.atttypmod, a.attcollation
-                FROM pg_catalog.pg_attribute AS a
-                WHERE a.attrelid = table_class
-                  AND NOT a.attisdropped
-            ),
-            R (attname, atttypid, atttypmod, attcollation) AS (
-                SELECT a.attname, a.atttypid, a.atttypmod, a.attcollation
-                FROM pg_catalog.pg_attribute AS a
-                WHERE a.attrelid = history_table_id
-                  AND NOT a.attisdropped
-            )
-            SELECT FROM L NATURAL FULL JOIN R
-            WHERE L.attname IS NULL OR R.attname IS NULL)
-        THEN
+        /* All columns must have the same name, type and collation, but may be in another order */
+        different_columns := periods._different_columns(table_class, history_table_id);
+        IF different_columns IS NOT NULL THEN
             RAISE EXCEPTION 'base table "%" and history table "%" are not compatible',
-                table_class, history_table_id::regclass;
+                table_class, history_table_id::regclass
+                USING DETAIL = format('These columns differ: %s.', different_columns);
         END IF;
     ELSE
         EXECUTE format('CREATE TABLE %1$I.%2$I (LIKE %1$I.%3$I)', schema_name, history_table_name, table_name);
@@ -968,6 +998,12 @@ BEGIN
         format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_between_symmetric_name),
         format('%I.%I(timestamp with time zone,timestamp with time zone)', schema_name, function_from_to_name)
     );
+
+    FOR problem IN
+        SELECT periods._versioning_problems(ARRAY[table_class])
+    LOOP
+        RAISE EXCEPTION '%', problem;
+    END LOOP;
 
     /* So far, the new objects belong to the extension's owner */
     PERFORM periods._sync_history_objects();
@@ -1346,6 +1382,7 @@ $function$
 #variable_conflict use_variable
 DECLARE
     r record;
+    problem text;
 BEGIN
     /* Make sure that all of our tables are still persistent */
     FOR r IN
@@ -1421,6 +1458,33 @@ BEGIN
         RETURN;
     END IF;
 
+    /*
+     * Reject a command after which the history would be incomplete.  Look only at
+     * the tables that the command altered, and those that inherit from them.
+     * Another table can have had such a problem since before version 8.0.0, and
+     * that must not make every command fail.
+     */
+    FOR problem IN
+        WITH RECURSIVE
+        altered (table_id) AS (
+            SELECT ddl.objid
+            FROM pg_catalog.pg_event_trigger_ddl_commands() AS ddl
+            WHERE ddl.classid = 'pg_catalog.pg_class'::regclass
+            UNION
+            SELECT i.inhrelid
+            FROM altered AS a
+            JOIN pg_catalog.pg_inherits AS i ON i.inhparent = a.table_id
+        )
+        SELECT periods._versioning_problems(ARRAY(
+            SELECT sv.table_name
+            FROM periods.system_versioning AS sv
+            WHERE sv.table_name IN (TABLE altered)
+               OR sv.history_table_name IN (TABLE altered)))
+    LOOP
+        RAISE EXCEPTION '%', problem
+            USING HINT = 'Call periods.drop_system_versioning() first, and periods.add_system_versioning() afterwards. Change the columns of both tables in the same way.';
+    END LOOP;
+
     /* Reject GRANT and REVOKE commands that name a history object and disagree with its table */
     FOR r IN
         SELECT wp.*, replace(wp.privilege, 'EXECUTE', 'SELECT') AS table_privilege
@@ -1475,6 +1539,7 @@ REVOKE EXECUTE ON FUNCTION
     periods._add_system_time_period(oid, regclass, name, name, name, name, name, name, name, name[]),
     periods._add_system_versioning(oid, regclass, name, name, name, name, name, name),
     periods._choose_name(text[], text, text, integer),
+    periods._different_columns(regclass, regclass),
     periods._drop_system_time_period(oid, regclass, periods.drop_behavior, boolean),
     periods._drop_system_versioning(oid, regclass, periods.drop_behavior, boolean),
     periods._execute_as_owner(regclass, text),
@@ -1484,6 +1549,7 @@ REVOKE EXECUTE ON FUNCTION
     periods._serialize(oid, regclass),
     periods._set_system_time_period_excluded_columns(oid, regclass, name[]),
     periods._sync_history_objects(),
+    periods._versioning_problems(regclass[]),
     periods._wrong_privileges()
 FROM PUBLIC;
 
@@ -1528,3 +1594,18 @@ ALTER EXTENSION periods DROP TABLE periods.unique_keys;
 DROP TABLE periods.for_portion_views, periods.foreign_keys, periods.unique_keys;
 
 DROP TYPE periods.fk_actions, periods.fk_match_types;
+
+/* Older versions allowed changes after which the history is incomplete */
+DO
+$do$
+DECLARE
+    problem text;
+BEGIN
+    FOR problem IN
+        SELECT periods._versioning_problems(ARRAY(SELECT sv.table_name FROM periods.system_versioning AS sv))
+    LOOP
+        RAISE WARNING '%', problem
+            USING HINT = 'The history is incomplete. Call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().';
+    END LOOP;
+END;
+$do$;

@@ -88,6 +88,23 @@ NOTICE:  history table "public.upg_history" created for "public.upg", be sure to
 
 INSERT INTO upg (id, val) VALUES (1, 'before');
 UPDATE upg SET val = 'before, updated';
+/* 7.0.0 allowed this, although the history lacks the column and later changes */
+CREATE TABLE upg_incomplete (id integer PRIMARY KEY);
+SELECT periods.add_system_time_period('upg_incomplete');
+ add_system_time_period 
+------------------------
+ t
+(1 row)
+
+SELECT periods.add_system_versioning('upg_incomplete');
+NOTICE:  history table "public.upg_incomplete_history" created for "public.upg_incomplete", be sure to index it properly
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+ALTER TABLE upg_incomplete ADD COLUMN extra text;
+ALTER TABLE upg_incomplete DISABLE TRIGGER upg_incomplete_system_time_write_history;
 /* 7.0.0 didn't carry the second GRANT and the row-level security over to the history */
 GRANT SELECT ON upg TO PUBLIC;
 GRANT SELECT ON upg TO pg_monitor;
@@ -154,6 +171,10 @@ SELECT extversion FROM pg_extension WHERE extname = 'periods';
 (1 row)
 
 ALTER EXTENSION periods UPDATE;
+WARNING:  table "public.upg_incomplete" and its history table "public.upg_incomplete_history" must have the same columns, but these differ: extra
+HINT:  The history is incomplete. Call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().
+WARNING:  trigger "upg_incomplete_system_time_write_history" on table "public.upg_incomplete" must be enabled because it is used in SYSTEM VERSIONING
+HINT:  The history is incomplete. Call periods.drop_system_versioning(), correct this, and call periods.add_system_versioning().
 WARNING:  history table "public.upg_history" now has row-level security, because table "public.upg" has it
 HINT:  The policies of the table don't apply to the history table. Create policies on it for the roles that should see the history.
 SELECT extversion FROM pg_extension WHERE extname = 'periods';
@@ -175,6 +196,30 @@ SELECT count(*) FROM pg_init_privs WHERE (classoid, objoid) = ('pg_class'::regcl
      0
 (1 row)
 
+/* What the upgrade warned about can be corrected */
+BEGIN;
+SELECT periods.drop_system_versioning('upg_incomplete');
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+ALTER TABLE upg_incomplete_history ADD COLUMN extra text;
+ALTER TABLE upg_incomplete ENABLE TRIGGER upg_incomplete_system_time_write_history;
+SELECT periods.add_system_versioning('upg_incomplete');
+ add_system_versioning 
+-----------------------
+ 
+(1 row)
+
+COMMIT;
+SELECT periods.drop_system_versioning('upg_incomplete', drop_behavior => 'CASCADE', purge => true);
+ drop_system_versioning 
+------------------------
+ t
+(1 row)
+
+DROP TABLE upg_incomplete;
 /* Versioning goes on as before */
 UPDATE upg SET val = 'after';
 SELECT id, val FROM upg_with_history ORDER BY system_time_start;

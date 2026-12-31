@@ -214,10 +214,11 @@ nobody needs that anymore, also run
 ## Altering a table with system versioning
 
 The SQL Standard does not say much about what should happen to a table
-with system versioning when the table is altered. This extension
-prevents you from dropping objects while system versioning is active,
-and other changes will be prevented in the future. The suggested way to
-make changes is:
+with system versioning when the table is altered. While system
+versioning is active, this extension rejects commands that drop an
+object which it needs, that change the columns of the table or its
+history table, or that disable one of its triggers on the table. The way
+to make such changes is:
 
 ``` sql
 BEGIN;
@@ -288,6 +289,14 @@ If a table with system versioning has row-level security, the upgrade
 turns that on for its history table, and warns about it. From then on,
 only roles that bypass row-level security can read historical rows,
 until you create policies on the history table, as described above.
+
+Version 7.0.0 allowed you to add a column to a table with system
+versioning, and to disable the triggers that write its history. After
+that, the history is incomplete. The upgrade warns about each such
+table. From then on, `ALTER TABLE` fails for that table until you
+correct the problem as described above: suspend system versioning, add
+the missing columns to the history table or enable the triggers, and
+resume it.
 
 Version 8.0.0 removed application time. The upgrade fails, and changes
 nothing, if the database still has an application-time period, a unique

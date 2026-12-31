@@ -10,9 +10,8 @@ The upgrade assumes that a database at 7.0.0 got it from 9fc951566d32 (2026-09-1
 
 ## Correctness
 
-- **ADD COLUMN on a versioned table succeeds, and the history silently lacks the column** (also in 1.2). The README's procedure avoids it. `add_system_versioning()` already has a query that compares the columns, which `health_checks()` could use too.
 - **Two versions of a row can be valid at the same time** (also in 1.2). If a transaction starts, then another one deletes a row and commits, and then the first one inserts a row with the same key, the new row starts (at the time of the first transaction) before the old one ends. An UPDATE or DELETE in that situation fails with `invalid row version`, but an INSERT has no old row to compare with.
-- **ALTER TABLE ... DISABLE TRIGGER** on a versioned table is allowed, and the changes made after it aren't in the history.
+- **The check of the columns and triggers of a versioned table has two gaps.** It doesn't notice `ALTER TYPE ... ADD ATTRIBUTE ... CASCADE` if the table was created with `OF type`, nor a command in a REPEATABLE READ transaction whose snapshot is older than `add_system_versioning()`. `SELECT periods._versioning_problems(ARRAY(SELECT table_name FROM periods.system_versioning))` lists all tables that have such a problem.
 - TRUNCATE of a versioned table truncates its history too. This is upstream's design.
 
 ## What was checked and is fine
@@ -29,4 +28,5 @@ As of 131d44b2600d, on 18.7 unless an entry says otherwise:
 
 - `health_checks()` recognizes a restore by two settings that any role can change, and then neither checks nor repairs the privileges of history objects. Repairing them during `pg_restore --jobs` doesn't work: several sessions grant privileges on the history objects of the same table at once, and a concurrent repair fails or removes what the dump granted. Whoever abuses this has to own the table, and could remove its SYSTEM VERSIONING anyway. The next DDL command in a normal session repairs everything. The README describes it.
 - Statement-level `INSERT` triggers and rules on a history table don't run, because `InsertIntoHistory()` doesn't use an `INSERT` statement. The owner of the table has only `SELECT` on it, and nobody else may run the owner's functions.
+- `health_checks()` looks for differing columns and disabled triggers only on tables that the command altered. A database from 7.0.0 can have such tables, and unrelated DDL must keep working there.
 - Each DDL command compares the history objects of all versioned tables with their tables, instead of only those that it names. This also finds changes that event triggers don't report, such as `DROP OWNED`. With 200 versioned tables, a `CREATE TEMP TABLE` takes about 30 ms.

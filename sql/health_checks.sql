@@ -29,3 +29,51 @@ REINDEX TABLE reindexed;
 COMMIT;
 SELECT periods.drop_system_versioning('reindexed', 'CASCADE', true);
 DROP TABLE reindexed;
+
+/* A table with SYSTEM VERSIONING and its history table must have the same columns */
+CREATE TABLE same_columns_parent (id integer);
+CREATE TABLE same_columns (val text) INHERITS (same_columns_parent);
+SELECT periods.add_system_time_period('same_columns');
+SELECT periods.add_system_versioning('same_columns');
+ALTER TABLE same_columns ADD COLUMN extra text; -- fails
+ALTER TABLE same_columns_history ADD COLUMN extra text; -- fails
+ALTER TABLE same_columns RENAME COLUMN val TO value; -- fails
+ALTER TABLE same_columns RENAME COLUMN system_time_end TO valid_to; -- fails
+ALTER TABLE same_columns_parent ADD COLUMN extra text; -- fails
+ALTER TABLE same_columns_parent RENAME COLUMN id TO key; -- fails
+ALTER TABLE same_columns ALTER COLUMN val SET DEFAULT 'x', ALTER COLUMN val SET NOT NULL;
+BEGIN;
+SELECT periods.drop_system_versioning('same_columns');
+ALTER TABLE same_columns_parent ADD COLUMN extra text;
+SAVEPOINT s;
+SELECT periods.add_system_versioning('same_columns'); -- fails
+ROLLBACK TO SAVEPOINT s;
+ALTER TABLE same_columns_history ADD COLUMN extra text;
+SELECT periods.add_system_versioning('same_columns');
+COMMIT;
+
+/* Its triggers must be enabled */
+ALTER TABLE same_columns DISABLE TRIGGER same_columns_system_time_write_history; -- fails
+ALTER TABLE same_columns DISABLE TRIGGER USER; -- fails
+ALTER TABLE same_columns ENABLE REPLICA TRIGGER same_columns_truncate; -- fails
+ALTER TABLE same_columns ENABLE ALWAYS TRIGGER same_columns_truncate;
+CREATE TRIGGER other BEFORE UPDATE ON same_columns FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger();
+ALTER TABLE same_columns DISABLE TRIGGER other;
+BEGIN;
+SELECT periods.drop_system_versioning('same_columns');
+ALTER TABLE same_columns DISABLE TRIGGER USER;
+SELECT periods.add_system_versioning('same_columns'); -- fails
+ROLLBACK;
+
+/* A table that has such a problem already doesn't affect commands on other tables */
+RESET ROLE;
+SET event_triggers TO off;
+ALTER TABLE same_columns ADD COLUMN unnoticed text;
+RESET event_triggers;
+SET ROLE TO periods_unprivileged_user;
+CREATE TABLE unrelated (id integer);
+ALTER TABLE unrelated ADD COLUMN val text;
+DROP TABLE unrelated;
+ALTER TABLE same_columns ALTER COLUMN val DROP DEFAULT; -- fails
+SELECT periods.drop_system_time_period('same_columns', 'CASCADE', true);
+DROP TABLE same_columns, same_columns_parent;
